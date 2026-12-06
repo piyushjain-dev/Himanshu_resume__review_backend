@@ -3,7 +3,7 @@
 Python 3.13 + FastAPI API for the Resume Review & Community Portal.
 
 - Form submissions go to a **Google Sheet**, in three tabs: `candidates`, `reviewers` and `meetings`.
-- Resume PDFs go to a **Google Drive folder**, and the sheet row links to the file.
+- Resumes (PDF or DOCX) go to a **Google Drive folder**, and the sheet row links to the file.
 - Calls are booked through the **Calendly API**.
 
 This is the only part that holds secrets. The frontend only knows this API's URL.
@@ -19,7 +19,7 @@ uv run pytest                     # tests (no real Google or Calendly needed)
 
 ## Google Sheet setup (once)
 
-The backend never signs in to Google itself. It calls a small Google Apps Script web app ([apps_script/Code.gs](apps_script/Code.gs)). The script runs as the sheet's owner and writes the row and the PDF.
+The backend never signs in to Google itself. It calls a small Google Apps Script web app ([apps_script/Code.gs](apps_script/Code.gs)). The script runs as the sheet's owner and writes the row and the resume file.
 
 1. Create a Google Sheet. Open **Extensions → Apps Script**, replace the code with `apps_script/Code.gs`, and save.
 2. Generate a secret with `openssl rand -hex 24`. Put it in `SECRET` at the top of the script.
@@ -47,8 +47,9 @@ cd ~/backend && git pull && uv sync --no-dev && sudo systemctl restart rrp
 |---|---|
 | `GET /api/health` | Health check |
 | `GET /api/public-config` | WhatsApp / Instagram links and the form options |
-| `POST /api/candidates` | Candidate form + PDF (rate-limited) |
-| `POST /api/reviewers` | Reviewer form + PDF (rate-limited) |
+| `POST /api/resumes` | Save a resume in Drive as soon as it's picked; returns a token for the form (rate-limited) |
+| `POST /api/candidates` | Candidate form + resume (rate-limited) |
+| `POST /api/reviewers` | Reviewer form + resume (rate-limited) |
 | `GET /api/slots/month?month=YYYY-MM` | Open and taken times for one month |
 | `POST /api/meetings/book` | Book a time through the Calendly API (rate-limited) |
 | `POST /api/meetings/confirm` | Record a booking made in the fallback Calendly form |

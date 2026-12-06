@@ -7,11 +7,11 @@ from urllib.parse import urlparse
 
 from email_validator import EmailNotValidError, EmailUndeliverableError, caching_resolver, validate_email
 
-from .config import JOB_SEARCH_CHALLENGES, MAX_RESUME_BYTES, REVIEWER_HELP_OPTIONS
+from .config import MAX_RESUME_BYTES
 
 log = logging.getLogger(__name__)
 
-PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")  # E.164
+PHONE_RE = re.compile(r"^\+?\d{7,15}$")  # digits, country code optional
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -49,31 +49,70 @@ def check_email(value: str | None, errors: dict[str, str], field: str = "email")
     return email
 
 
-def check_phone(value: str | None, errors: dict[str, str], field: str = "phone") -> str | None:
+def check_phone(
+    value: str | None, errors: dict[str, str], field: str = "phone", *, required: bool = False, label: str = "Phone number"
+) -> str | None:
     raw = clean_text(value)
     if not raw:
+        if required:
+            errors[field] = f"{label} is required."
         return None
     compact = re.sub(r"[\s\-().]", "", raw)
     if compact.startswith("00"):
         compact = "+" + compact[2:]
     if not PHONE_RE.match(compact):
-        errors[field] = "Enter a valid phone number starting with your country code, e.g. +919876543210."
+        errors[field] = "Enter a valid phone number (digits only, 7 to 15 of them)."
         return None
     return compact
 
 
-def check_target_role(value: str | None, errors: dict[str, str], field: str = "target_role") -> str:
-    role = " ".join(clean_text(value).split())
-    if not role:
-        errors[field] = "Target role is required."
-    elif len(role) > 100:
-        errors[field] = "Target role must be 100 characters or fewer."
-    return role
+def check_short_text(
+    value: str | None, errors: dict[str, str], field: str, label: str, max_len: int = 100, *, required: bool = True
+) -> str | None:
+    """One-line text (spaces collapsed). Optional fields return None when empty."""
+    text = " ".join(clean_text(value).split())
+    if not text:
+        if required:
+            errors[field] = f"{label} is required."
+        return text if required else None
+    elif len(text) > max_len:
+        errors[field] = f"{label} must be {max_len} characters or fewer."
+    return text
 
 
-def check_linkedin(value: str | None, errors: dict[str, str], field: str = "linkedin_url") -> str | None:
+def check_one(
+    value: str | None,
+    other: str | None,
+    errors: dict[str, str],
+    field: str,
+    options: tuple[str, ...],
+    *,
+    empty_message: str,
+    other_label: str,
+) -> str:
+    """Single choice from `options`, or "Other" with a typed answer (returned as that answer)."""
+    choice = clean_text(value)
+    if choice == "Other":
+        text = " ".join(clean_text(other).split())
+        if not text:
+            errors[field] = f"Please type your {other_label}."
+        elif len(text) > 100:
+            errors[field] = f"Your {other_label} must be 100 characters or fewer."
+        return text
+    if not choice:
+        errors[field] = empty_message
+    elif choice not in options:
+        errors[field] = "Please select from the listed options."
+    return choice
+
+
+def check_linkedin(
+    value: str | None, errors: dict[str, str], field: str = "linkedin_url", *, required: bool = False
+) -> str | None:
     raw = clean_text(value)
     if not raw:
+        if required:
+            errors[field] = "LinkedIn profile is required."
         return None
     if not re.match(r"^https?://", raw, re.I):
         raw = "https://" + raw
@@ -94,9 +133,9 @@ def check_linkedin(value: str | None, errors: dict[str, str], field: str = "link
 def check_choices(
     values: list[str] | None,
     errors: dict[str, str],
-    field: str = "job_search_challenge",
-    options: tuple[str, ...] = JOB_SEARCH_CHALLENGES,
-    empty_message: str = "Please select at least one job search challenge.",
+    field: str,
+    options: tuple[str, ...],
+    empty_message: str,
 ) -> list[str]:
     """Multi-select: at least one option, all from the list. Returned in the form's display order."""
     picked = {clean_text(v) for v in (values or []) if clean_text(v)}
@@ -107,12 +146,6 @@ def check_choices(
         errors[field] = "Please select from the listed options."
         return []
     return [c for c in options if c in picked]
-
-
-def check_help_types(values: list[str] | None, errors: dict[str, str]) -> list[str]:
-    return check_choices(
-        values, errors, "help_types", REVIEWER_HELP_OPTIONS, "Please select at least one way you'd like to help."
-    )
 
 
 def check_long_text(
@@ -134,30 +167,41 @@ def check_long_text(
     return text
 
 
-def check_pdf(
+RESUME_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def check_resume(
     filename: str | None,
     content_type: str | None,
     data: bytes | None,
     errors: dict[str, str],
     field: str = "resume",
-) -> None:
-    """Strict PDF validation: extension, declared MIME type, magic bytes and size."""
+) -> str | None:
+    """PDF or DOCX: extension, declared MIME type, magic bytes and size. Returns the file's MIME type."""
     if data is None or not filename:
-        errors[field] = "Please upload your resume as a PDF."
-        return
+        errors[field] = "Please upload your resume (PDF or DOCX)."
+        return None
     if len(data) == 0:
         errors[field] = "The uploaded file is empty."
-        return
+        return None
     if len(data) > MAX_RESUME_BYTES:
         errors[field] = "The resume must be 10 MB or smaller."
-        return
+        return None
+    ext = "." + filename.lower().rpartition(".")[2]
     mime = (content_type or "").split(";")[0].strip().lower()
-    if not filename.lower().endswith(".pdf") or mime != "application/pdf":
-        errors[field] = "Only PDF files are accepted."
-        return
-    # Real PDFs start with "%PDF-" (allow a little leading junk, as PDF readers do).
-    if b"%PDF-" not in data[:1024]:
-        errors[field] = "The file is not a valid PDF."
+    expected = RESUME_TYPES.get(ext)
+    # Some browsers send DOCX as application/octet-stream or application/zip.
+    if not expected or not (mime == expected or (ext == ".docx" and mime in ("application/octet-stream", "application/zip"))):
+        errors[field] = "Only PDF or DOCX files are accepted."
+        return None
+    # Real PDFs start with "%PDF-" (allow a little leading junk); DOCX files are ZIP archives.
+    if (ext == ".pdf" and b"%PDF-" not in data[:1024]) or (ext == ".docx" and not data.startswith(b"PK\x03\x04")):
+        errors[field] = "The file is not a valid PDF or DOCX."
+        return None
+    return expected
 
 
 # ---------- Email domains: common-provider typos (gmai.com -> gmail.com) and DNS deliverability

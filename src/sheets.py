@@ -1,4 +1,4 @@
-"""Saves rows to the Google Sheet (tabs: candidates, reviewers, meetings) and resumes to the Drive folder.
+"""Saves rows to the Google Sheet (tabs: candidates, reviewers, meetings) and resumes (PDF/DOCX) to the Drive folder.
 
 The backend never talks to Google directly: it calls a small Google Apps Script web app
 (apps_script/Code.gs) that runs as the sheet's owner. A shared secret proves the call is ours.
@@ -53,13 +53,35 @@ class SheetsClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
+    async def upload(self, file: bytes, filename: str, mime: str) -> str:
+        """Save a resume in the Drive folder (no sheet row) and return its Drive link."""
+        data = await self._call({
+            "secret": self.secret, "action": "upload",
+            "file": {"name": filename, "mime": mime, "data": base64.b64encode(file).decode()},
+        })
+        url = data.get("resume_url") or ""
+        if not url.startswith("https://"):
+            raise SheetsError(f"Apps Script upload returned no link: {str(data)[:200]}")
+        return url
+
+    async def _call(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            resp = await self._http.post(self.url, json=body)
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SheetsError(f"Apps Script call failed: {exc!r}") from exc
+        if resp.status_code >= 400 or not isinstance(data, dict) or not data.get("ok"):
+            raise SheetsError(f"Apps Script error {resp.status_code}: {str(data)[:300]}")
+        return data
+
     async def append(
         self,
         tab: str,
         row: dict[str, Any],
         *,
-        pdf: bytes | None = None,
+        file: bytes | None = None,
         filename: str = "",
+        mime: str = "application/pdf",
         unique: str | None = None,
     ) -> dict[str, Any]:
         """Add one row under the headers (the row's keys). The tab and header row are created on first use.
@@ -72,13 +94,6 @@ class SheetsClient:
         }
         if unique:
             body["unique"] = unique
-        if pdf is not None:
-            body["file"] = {"name": filename, "data": base64.b64encode(pdf).decode()}
-        try:
-            resp = await self._http.post(self.url, json=body)
-            data = resp.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise SheetsError(f"Apps Script call failed: {exc!r}") from exc
-        if resp.status_code >= 400 or not data.get("ok"):
-            raise SheetsError(f"Apps Script error {resp.status_code}: {str(data)[:300]}")
-        return data
+        if file is not None:
+            body["file"] = {"name": filename, "mime": mime, "data": base64.b64encode(file).decode()}
+        return await self._call(body)

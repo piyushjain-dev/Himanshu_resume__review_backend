@@ -1,4 +1,4 @@
-"""Candidate/reviewer submissions, PDF upload rules, email checks, and general API behaviour."""
+"""Candidate/reviewer submissions, resume upload rules (PDF/DOCX), email checks, and general API behaviour."""
 
 import pytest
 
@@ -7,20 +7,27 @@ from src.config import MAX_RESUME_BYTES
 
 from .conftest import PDF_BYTES
 
+DOCX_BYTES = b"PK\x03\x04" + b"\x00" * 40
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
 CANDIDATE = {
-    "email": "Jane.Doe@Example.com",
     "full_name": "  Jane   Doe ",
+    "email": "Jane.Doe@Example.com",
     "phone": "+91 98765-43210",
     "linkedin_url": "linkedin.com/in/janedoe",
-    "target_role": "  Senior   Product Manager ",
-    "job_search_challenge": ["Cracking interviews", "Finding relevant jobs"],
+    "target_role": "Product",
+    "job_search_challenge": "Not able to crack interviews",
     "pain_points": "Interviews go well until the final round.",
 }
 REVIEWER = {
     "full_name": "Raj Kumar",
     "email": "raj@example.com",
-    "help_types": ["Run mock interviews", "Review resumes"],
-    "contribution_description": "10 years hiring engineers; happy to review 5 resumes a week.",
+    "whatsapp": "+91 98765 43210",
+    "linkedin_url": "https://www.linkedin.com/in/rajkumar",
+    "designation": "Senior PM",
+    "company": "Fintech",
+    "experience": "6–10 years",
+    "areas": ["Product", "Engineering"],
 }
 
 
@@ -34,48 +41,75 @@ def test_candidate_valid_submission_stores_row_and_file(client, db):
     sid = r.json()["submission_id"]
     [row] = db.tabs["candidates"]
     assert list(row) == ["Submitted at", "Full name", "Email", "Phone", "LinkedIn", "Target role",
-                         "Challenges", "Anything else", "Resume", "ID"]
+                         "Challenge", "Pain points", "Resume", "ID"]
     assert row["ID"] == sid
-    assert row["Email"] == "jane.doe@example.com"
-    assert row["Full name"] == "Jane Doe"
-    assert row["Phone"] == "+919876543210"
-    assert row["LinkedIn"] == "https://linkedin.com/in/janedoe"
-    assert row["Target role"] == "Senior Product Manager"
-    # multi-select kept in the form's order
-    assert row["Challenges"] == ["Finding relevant jobs", "Cracking interviews"]
-    [(filename, data)] = db.files.items()
-    assert filename == f"candidate - Jane Doe - {sid[:8]}.pdf" and data == PDF_BYTES
+    assert row["Email"] == "jane.doe@example.com" and row["Full name"] == "Jane Doe"
+    assert row["Phone"] == "+919876543210" and row["LinkedIn"] == "https://linkedin.com/in/janedoe"
+    assert row["Target role"] == "Product" and row["Challenge"] == "Not able to crack interviews"
+    [(filename, (data, mime))] = db.files.items()
+    assert filename == f"candidate - Jane Doe - {sid[:8]}.pdf" and data == PDF_BYTES and mime == "application/pdf"
     assert row["Resume"].endswith(filename)
     assert db.tabs["reviewers"] == []
 
 
-def test_candidate_optional_fields_can_be_empty(client, db):
-    data = {**CANDIDATE, "phone": "", "linkedin_url": "", "pain_points": ""}
+def test_candidate_other_role_and_challenge(client, db):
+    data = {**CANDIDATE, "target_role": "Other", "role_other": "  Data   Analyst ",
+            "job_search_challenge": "Other", "challenge_other": "Visa sponsorship"}
     r = client.post("/api/candidates", data=data, files=pdf())
+    assert r.status_code == 201, r.text
+    row = db.tabs["candidates"][0]
+    assert row["Target role"] == "Data Analyst" and row["Challenge"] == "Other: Visa sponsorship"
+
+
+def test_candidate_other_needs_text(client):
+    r = client.post("/api/candidates", data={**CANDIDATE, "target_role": "Other", "job_search_challenge": "Other"}, files=pdf())
+    assert r.status_code == 422
+    assert set(r.json()["fields"]) == {"target_role", "job_search_challenge"}
+
+
+def test_candidate_optional_fields_can_be_empty(client, db):
+    r = client.post("/api/candidates", data={**CANDIDATE, "linkedin_url": "", "pain_points": ""}, files=pdf())
     assert r.status_code == 201
     row = db.tabs["candidates"][0]
-    assert row["Phone"] is None and row["LinkedIn"] is None and row["Anything else"] is None
+    assert row["LinkedIn"] is None and row["Pain points"] is None
+
+
+def test_candidate_phone_required(client):
+    r = client.post("/api/candidates", data={**CANDIDATE, "phone": ""}, files=pdf())
+    assert r.status_code == 422 and r.json()["fields"]["phone"] == "Phone number is required."
+
+
+def test_reviewer_linkedin_optional(client, db):
+    r = client.post("/api/reviewers", data={**REVIEWER, "linkedin_url": ""}, files=pdf())
+    assert r.status_code == 201 and db.tabs["reviewers"][0]["LinkedIn"] is None
 
 
 def test_candidate_missing_required_fields(client, db):
     r = client.post("/api/candidates", data={})
     assert r.status_code == 422
-    fields = r.json()["fields"]
-    assert set(fields) == {"email", "full_name", "target_role", "job_search_challenge", "resume"}
+    assert set(r.json()["fields"]) == {"email", "full_name", "phone", "target_role", "job_search_challenge", "resume"}
     assert db.tabs["candidates"] == [] and db.files == {}
 
 
 def test_candidate_invalid_formats(client):
     data = {**CANDIDATE, "email": "not-an-email", "phone": "98765", "linkedin_url": "https://evil.com/in/x",
-            "job_search_challenge": ["Something else", "Other"]}
+            "target_role": "Astronaut", "job_search_challenge": "Something made up"}
     r = client.post("/api/candidates", data=data, files=pdf())
     assert r.status_code == 422
-    assert set(r.json()["fields"]) == {"email", "phone", "linkedin_url", "job_search_challenge"}
+    assert set(r.json()["fields"]) == {"email", "phone", "linkedin_url", "target_role", "job_search_challenge"}
 
 
-def test_phone_requires_country_code(client):
-    r = client.post("/api/candidates", data={**CANDIDATE, "phone": "9876543210"}, files=pdf())
-    assert r.status_code == 422 and "phone" in r.json()["fields"]
+def test_phone_without_country_code_is_fine(client, db):
+    r = client.post("/api/candidates", data={**CANDIDATE, "phone": "98765 43210"}, files=pdf())
+    assert r.status_code == 201 and db.tabs["candidates"][0]["Phone"] == "9876543210"
+    for bad in ("12345", "98765abc10", "+91 98765 43210 99999 1"):
+        r = client.post("/api/candidates", data={**CANDIDATE, "phone": bad}, files=pdf())
+        assert r.status_code == 422 and "phone" in r.json()["fields"], bad
+
+
+def test_reviewer_company_optional(client, db):
+    r = client.post("/api/reviewers", data={**REVIEWER, "company": ""}, files=pdf())
+    assert r.status_code == 201 and db.tabs["reviewers"][0]["Company / industry"] is None
 
 
 def test_linkedin_lookalike_domain_rejected(client):
@@ -83,22 +117,30 @@ def test_linkedin_lookalike_domain_rejected(client):
     assert r.status_code == 422 and "linkedin_url" in r.json()["fields"]
 
 
-def test_rejects_non_pdf_extension_and_mime(client, db):
+def test_accepts_docx(client, db):
+    r = client.post("/api/candidates", data=CANDIDATE, files=pdf("cv.docx", DOCX_BYTES, DOCX_MIME))
+    assert r.status_code == 201, r.text
+    [(filename, (_, mime))] = db.files.items()
+    assert filename.endswith(".docx") and mime == DOCX_MIME
+
+
+def test_rejects_other_file_types_and_mismatched_mime(client, db):
     for name, data, mime in [
-        ("resume.docx", b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("resume.doc", b"\xd0\xcf\x11\xe0", "application/msword"),
         ("resume.pdf", PDF_BYTES, "image/png"),
         ("resume.png", PDF_BYTES, "application/pdf"),
     ]:
         r = client.post("/api/candidates", data=CANDIDATE, files={"resume": (name, data, mime)})
         assert r.status_code == 422, name
-        assert r.json()["fields"]["resume"] == "Only PDF files are accepted."
+        assert r.json()["fields"]["resume"] == "Only PDF or DOCX files are accepted."
     assert db.files == {}
 
 
-def test_rejects_fake_pdf_by_magic_bytes(client, db):
-    r = client.post("/api/candidates", data=CANDIDATE, files=pdf(data=b"MZ\x90\x00 this is an exe"))
-    assert r.status_code == 422
-    assert r.json()["fields"]["resume"] == "The file is not a valid PDF."
+def test_rejects_fake_files_by_magic_bytes(client, db):
+    for name, data, mime in [("resume.pdf", b"MZ\x90\x00 exe", "application/pdf"), ("cv.docx", b"MZ\x90 exe", DOCX_MIME)]:
+        r = client.post("/api/candidates", data=CANDIDATE, files={"resume": (name, data, mime)})
+        assert r.status_code == 422
+        assert r.json()["fields"]["resume"] == "The file is not a valid PDF or DOCX."
     assert db.files == {}
 
 
@@ -131,31 +173,28 @@ def test_accepts_file_of_exactly_10mb(client):
 
 def test_reviewer_valid_submission(client, db):
     r = client.post("/api/reviewers", data=REVIEWER, files=pdf())
-    assert r.status_code == 201
+    assert r.status_code == 201, r.text
     row = db.tabs["reviewers"][0]
-    assert list(row) == ["Submitted at", "Full name", "Email", "Wants to help with", "How they can contribute", "Resume", "ID"]
+    assert list(row) == ["Submitted at", "Full name", "Email", "WhatsApp", "LinkedIn", "Designation",
+                         "Company / industry", "Experience", "Areas", "Resume", "ID"]
     assert row["ID"] == r.json()["submission_id"]
-    assert row["Resume"].startswith("https://drive.google.com/") and "reviewer - Raj Kumar" in row["Resume"]
-    assert row["How they can contribute"].startswith("10 years")
-    assert row["Wants to help with"] == ["Review resumes", "Run mock interviews"]
+    assert row["WhatsApp"] == "+919876543210" and row["Designation"] == "Senior PM"
+    assert row["Experience"] == "6–10 years"
+    assert row["Areas"] == ["Engineering", "Product"]  # in the form's order
+    assert "reviewer - Raj Kumar" in row["Resume"]
     assert db.tabs["candidates"] == []
 
 
-def test_reviewer_requires_contribution_and_resume(client):
-    r = client.post("/api/reviewers", data={**REVIEWER, "contribution_description": "   ", "help_types": []})
+def test_reviewer_required_fields(client):
+    r = client.post("/api/reviewers", data={"full_name": "Raj"})
     assert r.status_code == 422
-    assert set(r.json()["fields"]) == {"contribution_description", "help_types", "resume"}
+    assert set(r.json()["fields"]) == {"email", "whatsapp", "designation", "experience", "areas", "resume"}
 
 
-def test_reviewer_help_types_must_be_listed(client, db):
-    r = client.post("/api/reviewers", data={**REVIEWER, "help_types": ["Review resumes", "Write my resume"]}, files=pdf())
-    assert r.status_code == 422 and "help_types" in r.json()["fields"]
+def test_reviewer_options_must_be_listed(client, db):
+    r = client.post("/api/reviewers", data={**REVIEWER, "areas": ["Product", "Astrology"], "experience": "50 years"}, files=pdf())
+    assert r.status_code == 422 and {"areas", "experience"} <= set(r.json()["fields"])
     assert db.tabs["reviewers"] == []
-
-
-def test_old_challenge_wording_rejected(client):
-    r = client.post("/api/candidates", data={**CANDIDATE, "job_search_challenge": ["Not able to crack Interviews"]}, files=pdf())
-    assert r.status_code == 422 and "job_search_challenge" in r.json()["fields"]
 
 
 def test_honeypot_blocks_bots(client, db):
@@ -176,21 +215,59 @@ def test_sheet_failure_is_a_friendly_error(client, db):
     assert "boom" not in r.text and "couldn't save" in r.json()["error"]
 
 
-def test_target_role_too_long(client):
-    r = client.post("/api/candidates", data={**CANDIDATE, "target_role": "x" * 101}, files=pdf())
-    assert r.status_code == 422 and "target_role" in r.json()["fields"]
-
-
-def test_single_challenge_still_works(client, db):
-    r = client.post("/api/candidates", data={**CANDIDATE, "job_search_challenge": "Something else"}, files=pdf())
+def test_duplicate_areas_are_merged(client, db):
+    r = client.post("/api/reviewers", data={**REVIEWER, "areas": ["HR", "HR"]}, files=pdf())
     assert r.status_code == 201
-    assert db.tabs["candidates"][0]["Challenges"] == ["Something else"]
+    assert db.tabs["reviewers"][0]["Areas"] == ["HR"]
 
 
-def test_duplicate_challenges_are_merged(client, db):
-    r = client.post("/api/candidates", data={**CANDIDATE, "job_search_challenge": ["Something else", "Something else"]}, files=pdf())
-    assert r.status_code == 201
-    assert db.tabs["candidates"][0]["Challenges"] == ["Something else"]
+# ---------- Resume saved on upload, linked when the form is sent
+
+def test_upload_saves_resume_and_returns_token(client, db):
+    r = client.post("/api/resumes", files=pdf("My CV.pdf"))
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"] == "My CV.pdf" and body["resume_token"]
+    [(filename, (data, mime))] = db.files.items()
+    assert filename.startswith("My CV - ") and filename.endswith(".pdf") and data == PDF_BYTES
+    assert db.tabs["candidates"] == []  # saved even though no form was sent
+
+
+def test_form_with_token_links_uploaded_file(client, db):
+    token = client.post("/api/resumes", files=pdf("cv.docx", DOCX_BYTES, DOCX_MIME)).json()["resume_token"]
+    r = client.post("/api/candidates", data={**CANDIDATE, "resume_token": token})
+    assert r.status_code == 201, r.text
+    row = db.tabs["candidates"][0]
+    assert row["Resume"].startswith("https://drive.google.com/file/cv - ")
+    assert len(db.files) == 1  # not uploaded a second time
+    r = client.post("/api/reviewers", data={**REVIEWER, "resume_token": token})
+    assert r.status_code == 201 and db.tabs["reviewers"][0]["Resume"] == row["Resume"]
+
+
+def test_tampered_or_expired_token_rejected(client, monkeypatch):
+    from src import submissions
+    token = client.post("/api/resumes", files=pdf()).json()["resume_token"]
+    payload, _, sig = token.partition(".")
+    forged = submissions.base64.urlsafe_b64encode(b'{"u": "https://evil.example/x", "n": "x", "e": 9999999999}').decode()
+    for bad in (f"{forged}.{sig}", token[:-2] + "00"):
+        r = client.post("/api/candidates", data={**CANDIDATE, "resume_token": bad})
+        assert r.status_code == 422 and "expired" in r.json()["fields"]["resume"]
+    monkeypatch.setattr(submissions.time, "time", lambda: 9_999_999_999)
+    r = client.post("/api/candidates", data={**CANDIDATE, "resume_token": token})
+    assert r.status_code == 422 and "resume" in r.json()["fields"]
+
+
+def test_upload_rejects_bad_files_and_drive_errors(client, db):
+    assert client.post("/api/resumes", files=pdf("x.png", PDF_BYTES, "image/png")).status_code == 422
+    assert client.post("/api/resumes").status_code == 422
+    db.fail = True
+    r = client.post("/api/resumes", files=pdf())
+    assert r.status_code == 502 and "boom" not in r.text
+
+
+def test_upload_rate_limit(client):
+    codes = [client.post("/api/resumes", files=pdf()).status_code for _ in range(11)]
+    assert codes == [201] * 10 + [429]
 
 
 # ---------- Email domain checks
@@ -214,8 +291,7 @@ def test_real_domains_not_flagged(ok):
 
 
 def test_typo_rejected_with_suggestion(client, db):
-    r = client.post("/api/candidates", data={"email": "asha@gmai.com", "full_name": "Asha", "job_search_challenge": "Something else"},
-                    files={"resume": ("r.pdf", PDF_BYTES, "application/pdf")})
+    r = client.post("/api/candidates", data={**CANDIDATE, "email": "asha@gmai.com"}, files=pdf())
     assert r.status_code == 422
     assert r.json()["fields"]["email"].startswith("Did you mean asha@gmail.com?")
     assert db.tabs["candidates"] == []
@@ -225,11 +301,9 @@ def test_dns_check_rejects_dead_domain(client, db, monkeypatch):
     from src.config import get_settings
     monkeypatch.setattr(get_settings(), "email_dns_check", True)
     monkeypatch.setattr(validation, "domain_accepts_mail", lambda d: d != "dead-domain.org")
-    r = client.post("/api/reviewers", data={"email": "x@dead-domain.org", "full_name": "X", "contribution_description": "Hi", "help_types": "Refer candidates"},
-                    files={"resume": ("r.pdf", PDF_BYTES, "application/pdf")})
+    r = client.post("/api/reviewers", data={**REVIEWER, "email": "x@dead-domain.org"}, files=pdf())
     assert r.status_code == 422 and "can't receive emails" in r.json()["fields"]["email"]
-    r = client.post("/api/reviewers", data={"email": "x@good.org", "full_name": "X", "contribution_description": "Hi", "help_types": "Refer candidates"},
-                    files={"resume": ("r.pdf", PDF_BYTES, "application/pdf")})
+    r = client.post("/api/reviewers", data={**REVIEWER, "email": "x@good.org"}, files=pdf())
     assert r.status_code == 201
 
 

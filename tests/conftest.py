@@ -41,12 +41,18 @@ class FakeSheets:
     async def aclose(self) -> None:
         pass
 
-    async def append(self, tab, row, *, pdf=None, filename="", unique=None):
+    async def upload(self, file, filename, mime):
+        if self.fail:
+            raise SheetsError("boom")
+        self.files[filename] = (file, mime)
+        return f"https://drive.google.com/file/{filename}"
+
+    async def append(self, tab, row, *, file=None, filename="", mime="application/pdf", unique=None):
         if self.fail:
             raise SheetsError("boom")
         row = dict(row)
-        if pdf is not None:
-            self.files[filename] = pdf
+        if file is not None:
+            self.files[filename] = (file, mime)
             row = {k: (f"https://drive.google.com/file/{filename}" if v == RESUME else v) for k, v in row.items()}
         for existing in self.tabs[tab]:
             if unique and existing[unique] == row[unique]:

@@ -257,8 +257,8 @@ def test_public_config_comes_from_env(client):
     r = client.get("/api/public-config").json()
     assert r["calendly_url"] == "https://calendly.com/test-host/30min"
     assert r["whatsapp_community_url"] == "https://chat.whatsapp.com/test"
-    assert len(r["job_search_challenges"]) == 6 and "Something else" in r["job_search_challenges"]
-    assert r["reviewer_help_options"][0] == "Review resumes"
+    assert len(r["job_search_challenges"]) == 4 and r["candidate_roles"][0] == "Software Engineer"
+    assert r["reviewer_areas"][0] == "Engineering" and r["experience_options"][-1] == "10+ years"
 
 
 def test_switching_calendly_url_needs_only_config(monkeypatch, db):
@@ -297,13 +297,21 @@ async def test_sheets_client_payload_and_redirect():
 
     client = SheetsClient("https://script.google.com/macros/s/X/exec", "s3cret", transport=httpx.MockTransport(handler))
     row = {"Full name": "=HYPERLINK(\"x\")", "Phone": "+919876543210", "Challenges": ["A", "B"], "LinkedIn": None, "Resume": RESUME}
-    r = await client.append("candidates", row, pdf=b"%PDF-1", filename="c.pdf")
+    r = await client.append("candidates", row, file=b"%PDF-1", filename="c.pdf")
     assert r["resume_url"].startswith("https://drive.google.com/")
     assert seen["secret"] == "s3cret" and seen["tab"] == "candidates"
     assert seen["headers"] == ["Full name", "Phone", "Challenges", "LinkedIn", "Resume"]
     # user text can't become a formula; lists are joined; the resume placeholder is passed through
     assert seen["values"] == ["'=HYPERLINK(\"x\")", "'+919876543210", "A, B", "", RESUME]
     assert base64.b64decode(seen["file"]["data"]) == b"%PDF-1" and seen["file"]["name"] == "c.pdf"
+    assert seen["file"]["mime"] == "application/pdf"
+
+    up = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "resume_url": "https://drive.google.com/file/d/2"})))
+    assert await up.upload(b"%PDF-1", "a.pdf", "application/pdf") == "https://drive.google.com/file/d/2"
+    nolink = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})))
+    with pytest.raises(SheetsError):
+        await nolink.upload(b"%PDF-1", "a.pdf", "application/pdf")
 
     bad = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": False, "error": "unauthorized"})))
     with pytest.raises(SheetsError):

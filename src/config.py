@@ -9,21 +9,18 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 MAX_RESUME_BYTES = 10 * 1024 * 1024  # 10 MB
 
+# Candidate form: one role and one challenge (each also allows "Other" with free text).
+CANDIDATE_ROLES = ("Software Engineer", "QA", "DevOps", "Product", "Manager", "IC")
 JOB_SEARCH_CHALLENGES = (
-    "Finding relevant jobs",
+    "Finding the relevant jobs",
     "No response from recruiters",
-    "Cracking interviews",
-    "Tracking applications",
-    "Resume not shortlisted",
-    "Something else",
+    "Not able to crack interviews",
+    "Not able to track applications",
 )
 
-REVIEWER_HELP_OPTIONS = (
-    "Review resumes",
-    "Run mock interviews",
-    "Refer candidates",
-    "Share career advice",
-)
+# Reviewer form
+REVIEWER_AREAS = ("Engineering", "Product", "Design", "Data", "Sales", "Marketing", "Operations", "HR")
+EXPERIENCE_OPTIONS = ("1–2 years", "3–5 years", "6–10 years", "10+ years")
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

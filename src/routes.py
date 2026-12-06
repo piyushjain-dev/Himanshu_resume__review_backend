@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import booking, submissions, validation
-from .config import JOB_SEARCH_CHALLENGES, REVIEWER_HELP_OPTIONS, Settings, get_settings
+from .config import CANDIDATE_ROLES, EXPERIENCE_OPTIONS, JOB_SEARCH_CHALLENGES, REVIEWER_AREAS, Settings, get_settings
 from .security import HttpError, ValidationFailed, client_ip, limiter, submission_rate_limit
 from .sheets import SheetsClient
 
@@ -37,35 +37,45 @@ async def public_config(settings: Settings = Depends(get_settings)) -> dict:
         "calendly_url": settings.calendly_url or None,
         "whatsapp_community_url": settings.whatsapp_community_url or None,
         "instagram_url": settings.instagram_url or None,
+        "candidate_roles": list(CANDIDATE_ROLES),
         "job_search_challenges": list(JOB_SEARCH_CHALLENGES),
-        "reviewer_help_options": list(REVIEWER_HELP_OPTIONS),
+        "reviewer_areas": list(REVIEWER_AREAS),
+        "experience_options": list(EXPERIENCE_OPTIONS),
     }
+
+
+def upload_rate_limit(request: Request) -> None:
+    if not limiter.hit(f"upload:{client_ip(request)}", 10, 600):
+        raise HttpError(429, "Too many uploads. Please try again later.")
+
+
+@router.post("/resumes", status_code=201, dependencies=[Depends(upload_rate_limit)])
+async def upload_resume(resume: UploadFile | None = File(None), db: SheetsClient = Depends(get_sheets)) -> dict:
+    """Save a resume in Drive as soon as it's picked; returns a token the form sends back."""
+    return await submissions.upload_resume(db, resume)
 
 
 @router.post("/candidates", status_code=201, dependencies=[Depends(submission_rate_limit)])
 async def create_candidate(
-    email: str = Form(""),
     full_name: str = Form(""),
+    email: str = Form(""),
     phone: str = Form(""),
     linkedin_url: str = Form(""),
     target_role: str = Form(""),
-    job_search_challenge: list[str] = Form([]),  # checkboxes: may repeat
+    role_other: str = Form(""),
+    job_search_challenge: str = Form(""),
+    challenge_other: str = Form(""),
     pain_points: str = Form(""),
+    resume_token: str = Form(""),
     website: str = Form(""),  # honeypot
     resume: UploadFile | None = File(None),
     db: SheetsClient = Depends(get_sheets),
 ) -> dict:
     submissions.reject_spam(website)
     submission_id = await submissions.submit_candidate(
-        db,
-        email=email,
-        full_name=full_name,
-        phone=phone,
-        linkedin_url=linkedin_url,
-        target_role=target_role,
-        job_search_challenge=job_search_challenge,
-        pain_points=pain_points,
-        resume=resume,
+        db, full_name=full_name, email=email, phone=phone, linkedin_url=linkedin_url,
+        target_role=target_role, role_other=role_other, job_search_challenge=job_search_challenge,
+        challenge_other=challenge_other, pain_points=pain_points, resume=resume, resume_token=resume_token,
     )
     return {"submission_id": submission_id}
 
@@ -74,20 +84,22 @@ async def create_candidate(
 async def create_reviewer(
     full_name: str = Form(""),
     email: str = Form(""),
-    help_types: list[str] = Form([]),  # checkboxes: may repeat
-    contribution_description: str = Form(""),
+    whatsapp: str = Form(""),
+    linkedin_url: str = Form(""),
+    designation: str = Form(""),
+    company: str = Form(""),
+    experience: str = Form(""),
+    areas: list[str] = Form([]),  # toggle buttons: may repeat
+    resume_token: str = Form(""),
     website: str = Form(""),  # honeypot
     resume: UploadFile | None = File(None),
     db: SheetsClient = Depends(get_sheets),
 ) -> dict:
     submissions.reject_spam(website)
     submission_id = await submissions.submit_reviewer(
-        db,
-        full_name=full_name,
-        email=email,
-        help_types=help_types,
-        contribution_description=contribution_description,
-        resume=resume,
+        db, full_name=full_name, email=email, whatsapp=whatsapp, linkedin_url=linkedin_url,
+        designation=designation, company=company, experience=experience, areas=areas, resume=resume,
+        resume_token=resume_token,
     )
     return {"submission_id": submission_id}
 
