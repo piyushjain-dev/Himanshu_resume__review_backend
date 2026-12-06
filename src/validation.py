@@ -62,6 +62,15 @@ def check_phone(value: str | None, errors: dict[str, str], field: str = "phone")
     return compact
 
 
+def check_target_role(value: str | None, errors: dict[str, str], field: str = "target_role") -> str:
+    role = " ".join(clean_text(value).split())
+    if not role:
+        errors[field] = "Target role is required."
+    elif len(role) > 100:
+        errors[field] = "Target role must be 100 characters or fewer."
+    return role
+
+
 def check_linkedin(value: str | None, errors: dict[str, str], field: str = "linkedin_url") -> str | None:
     raw = clean_text(value)
     if not raw:

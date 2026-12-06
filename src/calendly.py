@@ -1,14 +1,16 @@
-"""Calendly API client, mapping Calendly bookings to our meetings rows, and the periodic sync."""
+"""Calendly API client and the mapping of a Calendly booking to a row of the meetings sheet."""
 
 import logging
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
+from .sheets import sheet_time
+
 CALENDLY_API = "https://api.calendly.com"
 
 log = logging.getLogger(__name__)
+
 
 def meeting_status_for(invitee: dict[str, Any], scheduled_event: dict[str, Any]) -> str:
     """Map a Calendly invitee to our status. A reschedule cancels the old invitee with rescheduled=true."""
@@ -18,20 +20,21 @@ def meeting_status_for(invitee: dict[str, Any], scheduled_event: dict[str, Any])
     return "rescheduled" if invitee.get("rescheduled") else "cancelled"
 
 
-def meeting_row(invitee: dict[str, Any], scheduled_event: dict[str, Any], status: str) -> dict[str, Any]:
+def meeting_row(invitee: dict[str, Any], scheduled_event: dict[str, Any], status: str, source: str) -> dict[str, Any]:
+    """One row of the meetings sheet (column name -> value). Times are shown in India time."""
     location = scheduled_event.get("location") or {}
-    meeting_url = location.get("join_url") or None
+    meeting_url = location.get("join_url") or ""
     if not meeting_url and str(location.get("location") or "").startswith("http"):
         meeting_url = location["location"]
     return {
-        "calendly_event_uri": scheduled_event["uri"],
-        "calendly_invitee_uri": invitee["uri"],
-        "invitee_name": (invitee.get("name") or "")[:200] or None,
-        "invitee_email": (invitee.get("email") or "").lower()[:254] or None,
-        "scheduled_at": scheduled_event["start_time"],
-        "event_end_time": scheduled_event["end_time"],
-        "meeting_status": status,
-        "meeting_url": meeting_url,
+        "Booked at": sheet_time(),
+        "Meeting time (IST)": sheet_time(scheduled_event["start_time"]),
+        "Name": (invitee.get("name") or "")[:200],
+        "Email": (invitee.get("email") or "").lower()[:254],
+        "Status": status,
+        "Meet link": meeting_url,
+        "Booked via": source,
+        "Calendly invitee": invitee["uri"],
     }
 
 
@@ -68,15 +71,6 @@ class CalendlyClient:
             next_params = None  # next_page already carries the query string
         return items
 
-    async def scheduled_events(self, user_uri: str, min_start_time: str) -> list[dict[str, Any]]:
-        return await self._paginate(
-            "/scheduled_events",
-            {"user": user_uri, "min_start_time": min_start_time, "count": 100, "sort": "start_time:asc"},
-        )
-
-    async def invitees(self, event_uri: str) -> list[dict[str, Any]]:
-        return await self._paginate(f"{event_uri}/invitees", {"count": 100})
-
     async def get_resource(self, uri: str) -> dict[str, Any]:
         """GET an absolute Calendly API URI. Callers must validate the URI first."""
         if not uri.startswith(CALENDLY_API + "/"):
@@ -101,19 +95,3 @@ class CalendlyClient:
         )
         return data.get("collection", [])
 
-
-async def sync_from_api(db, client: CalendlyClient, days_back: int = 60) -> dict:
-    """Pull scheduled events and invitees from the Calendly API and upsert them.
-
-    Uses the API as the source of truth, so cancellations and reschedules made in Calendly show up here too.
-    """
-    user = await client.current_user()
-    since = (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-    events = await client.scheduled_events(user["uri"], since)
-    synced = 0
-    for event in events:
-        for invitee in await client.invitees(event["uri"]):
-            row = meeting_row(invitee, event, meeting_status_for(invitee, event))
-            await db.upsert("meetings", row, "calendly_invitee_uri")
-            synced += 1
-    return {"events": len(events), "invitees_synced": synced}

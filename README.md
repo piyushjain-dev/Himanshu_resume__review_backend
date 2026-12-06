@@ -1,6 +1,12 @@
 # Resume Review Portal: backend
 
-Python 3.13 + FastAPI API for the Resume Review & Community Portal. It stores form submissions and resumes in Supabase and books 15-minute calls through the Calendly API. This is the only part that holds secrets; the frontend only knows this API's URL.
+Python 3.13 + FastAPI API for the Resume Review & Community Portal.
+
+- Form submissions go to a **Google Sheet**, in three tabs: `candidates`, `reviewers` and `meetings`.
+- Resume PDFs go to a **Google Drive folder**, and the sheet row links to the file.
+- Calls are booked through the **Calendly API**.
+
+This is the only part that holds secrets. The frontend only knows this API's URL.
 
 ## Run locally
 
@@ -8,13 +14,32 @@ Python 3.13 + FastAPI API for the Resume Review & Community Portal. It stores fo
 uv sync
 cp .env.example .env              # fill in the values
 uv run uvicorn src.main:app --reload --port 8787   # API docs at /api/docs
-uv run pytest                     # tests (no real Supabase or Calendly needed)
+uv run pytest                     # tests (no real Google or Calendly needed)
 ```
 
-## Deploy
+## Google Sheet setup (once)
 
-Start command: `uvicorn src.main:app --host 0.0.0.0 --port $PORT`.
-Set every variable from `.env.example` in the host's environment settings, with `ALLOWED_ORIGINS` set to the frontend URL (for example the Vercel URL). Never commit `.env`.
+The backend never signs in to Google itself. It calls a small Google Apps Script web app ([apps_script/Code.gs](apps_script/Code.gs)). The script runs as the sheet's owner and writes the row and the PDF.
+
+1. Create a Google Sheet. Open **Extensions → Apps Script**, replace the code with `apps_script/Code.gs`, and save.
+2. Generate a secret with `openssl rand -hex 24`. Put it in `SECRET` at the top of the script.
+3. If needed, change `FOLDER_ID` (the resume folder) in the script.
+4. Select `setup` and press **Run**, then allow access. This creates the three tabs and checks the Drive folder.
+5. **Deploy → New deployment → Web app**, with Execute as: **Me** and Who has access: **Anyone**. Copy the URL that ends in `/exec`.
+6. In `.env`, set `SHEETS_WEBHOOK_URL` to that URL and `SHEETS_WEBHOOK_SECRET` to the same secret.
+
+After changing the script, use **Deploy → Manage deployments → Edit → New version**. This keeps the same URL.
+
+## Deploy (GCP VM)
+
+The backend runs on a VM. It is served at `127.0.0.1:8787` by the systemd service `rrp`, behind Caddy for HTTPS.
+Every variable from `.env.example` goes in `~/backend/.env` on the VM. Set `ALLOWED_ORIGINS` to the frontend URL and `TRUST_PROXY_HEADERS=true`.
+
+To update the VM after a push:
+
+```bash
+cd ~/backend && git pull && uv sync --no-dev && sudo systemctl restart rrp
+```
 
 ## API
 
@@ -28,8 +53,4 @@ Set every variable from `.env.example` in the host's environment settings, with 
 | `POST /api/meetings/book` | Book a time through the Calendly API (rate-limited) |
 | `POST /api/meetings/confirm` | Record a booking made in the fallback Calendly form |
 
-Every 2 minutes the backend copies bookings, cancellations and reschedules from Calendly into the `meetings` table.
-
-## Database changes
-
-SQL migrations live in `migrations/`. Apply pending ones with `uv run python -m scripts.migrate` (needs `SUPABASE_DB_URL` in `.env`; `--status` lists them).
+Every booking made from the site adds a row to the `meetings` tab. Cancellations and reschedules are not copied to the sheet: Calendly stays the source of truth for those.

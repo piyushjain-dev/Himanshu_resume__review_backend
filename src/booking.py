@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from . import calendly as cal
 from .calendly import CalendlyClient
 from .security import HttpError
-from .supabase import SupabaseClient
+from .sheets import SheetsClient, SheetsError
 
 log = logging.getLogger(__name__)
 
@@ -187,9 +187,9 @@ def _parse(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc).replace(microsecond=0)
 
 
-async def confirm_booking(db: SupabaseClient, slots: SlotService, invitee_uri: str) -> dict:
+async def confirm_booking(db: SheetsClient, slots: SlotService, invitee_uri: str) -> dict:
     """Record a booking right after the embed reports it. Data is re-fetched from the Calendly API,
-    so a forged request can't create fake meetings: it can only re-sync a real booking of our event type."""
+    so a forged request can't create fake meetings: it can only re-record a real booking of our event type."""
     if not INVITEE_URI_RE.match(invitee_uri or ""):
         raise HttpError(400, "Invalid booking reference.")
     host = await slots.host()
@@ -201,10 +201,13 @@ async def confirm_booking(db: SupabaseClient, slots: SlotService, invitee_uri: s
         raise HttpError(404, "Booking not found.")
     if event.get("event_type") != host.event_type_uri:
         raise HttpError(404, "Booking not found.")
-    row = cal.meeting_row(invitee, event, cal.meeting_status_for(invitee, event))
-    await db.upsert("meetings", row, "calendly_invitee_uri")
+    status = cal.meeting_status_for(invitee, event)
+    try:
+        await db.append("meetings", cal.meeting_row(invitee, event, status, "Calendly form"), unique="Calendly invitee")
+    except SheetsError:
+        log.exception("Booked in Calendly but could not add it to the meetings sheet")
     slots.invalidate()
-    return {"ok": True, "status": row["meeting_status"], "scheduled_at": row["scheduled_at"]}
+    return {"ok": True, "status": status, "scheduled_at": event["start_time"]}
 
 
 CONFERENCE_KINDS = {
@@ -225,7 +228,7 @@ def _location_body(host: HostInfo) -> dict[str, Any] | None:
 
 
 async def book_slot(
-    db: SupabaseClient, slots: SlotService, *, start_time: str, name: str, email: str, timezone_name: str, notes: str | None
+    db: SheetsClient, slots: SlotService, *, start_time: str, name: str, email: str, timezone_name: str, notes: str | None
 ) -> dict:
     """Book directly through Calendly's Scheduling API (no Calendly form, so no CAPTCHA).
 
@@ -270,9 +273,9 @@ async def book_slot(
 
     invitee = resp.json()["resource"]
     slots.invalidate()
-    try:  # record it right away (the sync loop would also pick it up)
+    try:  # the booking already exists in Calendly; the sheet row is a record of it
         event = await slots.client.get_resource(invitee["event"])
-        await db.upsert("meetings", cal.meeting_row(invitee, event, "scheduled"), "calendly_invitee_uri")
+        await db.append("meetings", cal.meeting_row(invitee, event, "scheduled", "Website"), unique="Calendly invitee")
     except Exception:
-        log.exception("Booked in Calendly but could not record it yet; the sync will catch up")
+        log.exception("Booked in Calendly but could not add it to the meetings sheet")
     return {"ok": True, "start_time": _iso(start)}

@@ -1,4 +1,4 @@
-"""Booking: slot grid (taken slots greyed out), month view, booking via Calendly API, confirm, sync, config."""
+"""Booking: slot grid (taken slots greyed out), month view, booking via Calendly API, confirm, config, sheet client."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 from src.booking import SlotService, book_slot, confirm_booking
-from src.calendly import sync_from_api
 from src.security import HttpError
 
 ET = "https://api.calendly.com/event_types/ET1"
@@ -103,10 +102,10 @@ async def test_wrong_calendly_url_is_a_config_error():
 async def test_confirm_booking_records_meeting(svc, db):
     r = await confirm_booking(db, svc, INV)
     assert r["status"] == "scheduled"
-    [m] = db.tables["meetings"]
-    assert m["calendly_invitee_uri"] == INV and m["invitee_email"] == "asha@example.com"
+    [m] = db.tabs["meetings"]
+    assert m["Calendly invitee"] == INV and m["Email"] == "asha@example.com" and m["Booked via"] == "Calendly form"
     await confirm_booking(db, svc, INV)  # idempotent
-    assert len(db.tables["meetings"]) == 1
+    assert len(db.tabs["meetings"]) == 1
 
 
 async def test_confirm_rejects_other_event_types_and_bad_uris(svc, db):
@@ -117,7 +116,7 @@ async def test_confirm_rejects_other_event_types_and_bad_uris(svc, db):
                 "https://api.calendly.com/users/me", ""):
         with pytest.raises(HttpError):
             await confirm_booking(db, svc, bad)
-    assert db.tables["meetings"] == []
+    assert db.tabs["meetings"] == []
 
 
 def test_slots_endpoint_503_without_calendly(client):
@@ -183,8 +182,8 @@ async def test_books_via_api_with_location_and_notes(bsvc, db):
     assert sent["invitee"] == {"name": "Asha", "email": "asha@example.com", "timezone": "Asia/Kolkata"}
     assert sent["location"] == {"kind": "google_conference"}
     assert "questions_and_answers" not in sent  # FakeCalendly event type has no custom question
-    [m] = db.tables["meetings"]
-    assert m["meeting_status"] == "scheduled"
+    [m] = db.tabs["meetings"]
+    assert m["Status"] == "scheduled" and m["Booked via"] == "Website" and m["Name"] == "Asha"
 
 
 async def test_free_plan_limit_falls_back_to_calendly_form(db):
@@ -192,7 +191,7 @@ async def test_free_plan_limit_falls_back_to_calendly_form(db):
     r = await book_slot(db, svc, start_time=FUTURE, name="A", email="a@example.com", timezone_name="UTC", notes=None)
     assert r["ok"] is False and r["reason"] == "limit"
     assert r["fallback_url"] == f"https://calendly.com/host/30min/{FUTURE}"
-    assert db.tables["meetings"] == []
+    assert db.tabs["meetings"] == []
 
 
 async def test_taken_slot_is_a_friendly_conflict(db):
@@ -273,40 +272,42 @@ def test_switching_calendly_url_needs_only_config(monkeypatch, db):
     get_settings.cache_clear()
     try:
         app = create_app()
-        app.state.supabase = db
+        app.state.sheets = db
         with TestClient(app) as c:
             assert c.get("/api/public-config").json()["calendly_url"] == "https://calendly.com/friend/30min"
     finally:
         get_settings.cache_clear()
 
 
-# ---------- Sync from the Calendly API (new bookings, cancellations, reschedules)
+# ---------- Google Sheets client (the Apps Script call)
 
-class SyncCalendly:
-    def __init__(self):
-        ev = lambda n, status="active": {"uri": f"https://api.calendly.com/scheduled_events/EV{n}", "status": status,
-                                          "start_time": "2026-12-10T10:00:00.000000Z", "end_time": "2026-12-10T10:30:00.000000Z",
-                                          "location": {"join_url": "https://meet.google.com/abc"}}
-        inv = lambda n, **kw: {"uri": f"https://api.calendly.com/scheduled_events/EV{n}/invitees/INV{n}", "name": "Asha",
-                               "email": "Asha@Example.com", "status": "active", "rescheduled": False, **kw}
-        self.events = [ev(1), ev(2, "canceled"), ev(3)]
-        self.inv = {e["uri"]: [i] for e, i in zip(self.events, [inv(1), inv(2, status="canceled"), inv(3, status="canceled", rescheduled=True)])}
+async def test_sheets_client_payload_and_redirect():
+    import base64
+    import json
 
-    async def current_user(self):
-        return {"uri": "https://api.calendly.com/users/U1"}
+    from src.sheets import RESUME, SheetsClient, SheetsError
 
-    async def scheduled_events(self, user, since):
-        return self.events
+    seen = {}
 
-    async def invitees(self, event_uri):
-        return self.inv[event_uri]
+    def handler(request: httpx.Request):
+        if request.method == "POST":  # Apps Script answers with a redirect to the result
+            seen.update(json.loads(request.content))
+            return httpx.Response(302, headers={"Location": "https://script.googleusercontent.com/echo?x=1"})
+        return httpx.Response(200, json={"ok": True, "resume_url": "https://drive.google.com/file/d/1"})
 
+    client = SheetsClient("https://script.google.com/macros/s/X/exec", "s3cret", transport=httpx.MockTransport(handler))
+    row = {"Full name": "=HYPERLINK(\"x\")", "Phone": "+919876543210", "Challenges": ["A", "B"], "LinkedIn": None, "Resume": RESUME}
+    r = await client.append("candidates", row, pdf=b"%PDF-1", filename="c.pdf")
+    assert r["resume_url"].startswith("https://drive.google.com/")
+    assert seen["secret"] == "s3cret" and seen["tab"] == "candidates"
+    assert seen["headers"] == ["Full name", "Phone", "Challenges", "LinkedIn", "Resume"]
+    # user text can't become a formula; lists are joined; the resume placeholder is passed through
+    assert seen["values"] == ["'=HYPERLINK(\"x\")", "'+919876543210", "A, B", "", RESUME]
+    assert base64.b64decode(seen["file"]["data"]) == b"%PDF-1" and seen["file"]["name"] == "c.pdf"
 
-async def test_sync_records_bookings_cancellations_and_reschedules(db):
-    cal = SyncCalendly()
-    assert await sync_from_api(db, cal) == {"events": 3, "invitees_synced": 3}
-    rows = {r["calendly_invitee_uri"][-4:]: r for r in db.tables["meetings"]}
-    assert [rows[k]["meeting_status"] for k in ("INV1", "INV2", "INV3")] == ["scheduled", "cancelled", "rescheduled"]
-    assert rows["INV1"]["invitee_email"] == "asha@example.com" and rows["INV1"]["meeting_url"] == "https://meet.google.com/abc"
-    await sync_from_api(db, cal)  # running again doesn't duplicate rows
-    assert len(db.tables["meetings"]) == 3
+    bad = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": False, "error": "unauthorized"})))
+    with pytest.raises(SheetsError):
+        await bad.append("reviewers", {"A": "1"})
+    html = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(lambda req: httpx.Response(200, text="<html>error</html>")))
+    with pytest.raises(SheetsError):
+        await html.append("reviewers", {"A": "1"})

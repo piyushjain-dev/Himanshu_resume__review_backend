@@ -1,20 +1,18 @@
-"""Test fixtures. Tests never touch the real Supabase project or Calendly."""
+"""Test fixtures. Tests never touch the real Google Sheet, Drive or Calendly."""
 
 import os
-import uuid
 from typing import Any
 
 # Isolated settings — set before the app (and its settings) are imported.
 os.environ.update(
-    SUPABASE_URL="https://test-project.supabase.co",
-    SUPABASE_SECRET_KEY="sb_secret_test",
+    SHEETS_WEBHOOK_URL="https://script.google.com/macros/s/TEST/exec",
+    SHEETS_WEBHOOK_SECRET="test-secret",
     CALENDLY_URL="https://calendly.com/test-host/30min",
     CALENDLY_PERSONAL_ACCESS_TOKEN="",
     WHATSAPP_COMMUNITY_URL="https://chat.whatsapp.com/test",
     INSTAGRAM_URL="https://instagram.com/test",
     ALLOWED_ORIGINS="http://localhost:5173",
     TRUST_PROXY_HEADERS="false",
-    CALENDLY_SYNC_INTERVAL_SECONDS="0",
     EMAIL_DNS_CHECK="false",
 )
 
@@ -27,63 +25,47 @@ get_settings.cache_clear()
 
 from src.main import create_app  # noqa: E402
 from src.security import limiter  # noqa: E402
-from src.supabase import SupabaseError  # noqa: E402
+from src.sheets import RESUME, SheetsError  # noqa: E402
 
 PDF_BYTES = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 
 
-class FakeSupabase:
-    """In-memory stand-in for SupabaseClient with the same async interface."""
+class FakeSheets:
+    """In-memory stand-in for SheetsClient: tabs of rows (column name -> value) plus uploaded files."""
 
     def __init__(self) -> None:
-        self.tables: dict[str, list[dict[str, Any]]] = {
-            "candidates": [], "reviewers": [], "meetings": [],
-        }
+        self.tabs: dict[str, list[dict[str, Any]]] = {"candidates": [], "reviewers": [], "meetings": []}
         self.files: dict[str, bytes] = {}
-        self.fail_insert = False
+        self.fail = False
 
     async def aclose(self) -> None:
         pass
 
-    async def insert(self, table, row):
-        if self.fail_insert:
-            raise SupabaseError(500, "boom")
-        row = {"created_at": "2026-12-02T00:00:00Z", **row}
-        self.tables[table].append(row)
-        return row
-
-    async def upsert(self, table, row, on_conflict, *, ignore_duplicates=False):
-        for existing in self.tables[table]:
-            if existing[on_conflict] == row[on_conflict]:
-                if ignore_duplicates:
-                    return []
+    async def append(self, tab, row, *, pdf=None, filename="", unique=None):
+        if self.fail:
+            raise SheetsError("boom")
+        row = dict(row)
+        if pdf is not None:
+            self.files[filename] = pdf
+            row = {k: (f"https://drive.google.com/file/{filename}" if v == RESUME else v) for k, v in row.items()}
+        for existing in self.tabs[tab]:
+            if unique and existing[unique] == row[unique]:
                 existing.update(row)
-                existing["updated_at"] = "later"
-                return [existing]
-        new = {"id": str(uuid.uuid4()), **row}
-        self.tables[table].append(new)
-        return [new]
-
-    async def upload(self, bucket, path, data, content_type):
-        assert bucket == "resumes" and content_type == "application/pdf"
-        self.files[path] = data
-
-    async def remove(self, bucket, paths):
-        for p in paths:
-            self.files.pop(p, None)
-
+                return {"ok": True}
+        self.tabs[tab].append(row)
+        return {"ok": True}
 
 
 @pytest.fixture
 def db():
-    return FakeSupabase()
+    return FakeSheets()
 
 
 @pytest.fixture
 def client(db):
     limiter.reset()
     app = create_app()
-    app.state.supabase = db
+    app.state.sheets = db
     with TestClient(app) as c:
         yield c
 

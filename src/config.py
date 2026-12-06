@@ -8,7 +8,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 MAX_RESUME_BYTES = 10 * 1024 * 1024  # 10 MB
-RESUME_BUCKET = "resumes"
 
 JOB_SEARCH_CHALLENGES = (
     "Finding relevant jobs",
@@ -31,13 +30,12 @@ class Settings(BaseSettings):
         env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    supabase_url: str
-    supabase_secret_key: str
+    # Google Apps Script web app that writes to the Google Sheet and the resume Drive folder.
+    sheets_webhook_url: str
+    sheets_webhook_secret: str
 
     calendly_url: str = ""
     calendly_personal_access_token: str = ""
-    # Pull bookings from the Calendly API every N seconds (0 = off): picks up cancellations and reschedules.
-    calendly_sync_interval_seconds: int = 120
 
     whatsapp_community_url: str = ""
     instagram_url: str = ""
@@ -50,10 +48,6 @@ class Settings(BaseSettings):
     # Rate limits (per client IP)
     submission_rate_limit: int = 5
     submission_rate_window_seconds: int = 600
-
-    @property
-    def supabase_base(self) -> str:
-        return self.supabase_url.rstrip("/")
 
     @property
     def allowed_origin_list(self) -> list[str]:

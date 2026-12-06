@@ -9,13 +9,13 @@ from pydantic import BaseModel, Field
 from . import booking, submissions, validation
 from .config import JOB_SEARCH_CHALLENGES, REVIEWER_HELP_OPTIONS, Settings, get_settings
 from .security import HttpError, ValidationFailed, client_ip, limiter, submission_rate_limit
-from .supabase import SupabaseClient
+from .sheets import SheetsClient
 
 router = APIRouter(prefix="/api")
 
 
-def get_supabase(request: Request) -> SupabaseClient:
-    return request.app.state.supabase
+def get_sheets(request: Request) -> SheetsClient:
+    return request.app.state.sheets
 
 
 def get_slot_service(request: Request) -> booking.SlotService:
@@ -48,11 +48,12 @@ async def create_candidate(
     full_name: str = Form(""),
     phone: str = Form(""),
     linkedin_url: str = Form(""),
+    target_role: str = Form(""),
     job_search_challenge: list[str] = Form([]),  # checkboxes: may repeat
     pain_points: str = Form(""),
     website: str = Form(""),  # honeypot
     resume: UploadFile | None = File(None),
-    db: SupabaseClient = Depends(get_supabase),
+    db: SheetsClient = Depends(get_sheets),
 ) -> dict:
     submissions.reject_spam(website)
     submission_id = await submissions.submit_candidate(
@@ -61,6 +62,7 @@ async def create_candidate(
         full_name=full_name,
         phone=phone,
         linkedin_url=linkedin_url,
+        target_role=target_role,
         job_search_challenge=job_search_challenge,
         pain_points=pain_points,
         resume=resume,
@@ -76,7 +78,7 @@ async def create_reviewer(
     contribution_description: str = Form(""),
     website: str = Form(""),  # honeypot
     resume: UploadFile | None = File(None),
-    db: SupabaseClient = Depends(get_supabase),
+    db: SheetsClient = Depends(get_sheets),
 ) -> dict:
     submissions.reject_spam(website)
     submission_id = await submissions.submit_reviewer(
@@ -104,7 +106,7 @@ class ConfirmBooking(BaseModel):
 async def confirm_meeting(
     body: ConfirmBooking,
     request: Request,
-    db: SupabaseClient = Depends(get_supabase),
+    db: SheetsClient = Depends(get_sheets),
     service=Depends(get_slot_service),
 ) -> dict:
     """Called by the page right after a booking, so it shows up immediately (no webhook needed)."""
@@ -126,7 +128,7 @@ class BookingRequest(BaseModel):
 async def book_meeting(
     body: BookingRequest,
     request: Request,
-    db: SupabaseClient = Depends(get_supabase),
+    db: SheetsClient = Depends(get_sheets),
     service=Depends(get_slot_service),
 ) -> dict:
     """Book a slot via Calendly's API with our own form (no Calendly CAPTCHA)."""

@@ -1,8 +1,7 @@
 """FastAPI application entry point.  Run: uv run uvicorn src.main:app --reload --port 8787"""
 
-import asyncio
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -12,10 +11,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import get_settings
 from .booking import SlotService
-from .calendly import CalendlyClient, sync_from_api
+from .calendly import CalendlyClient
 from .routes import router
 from .security import HttpError, SecurityMiddleware
-from .supabase import SupabaseClient
+from .sheets import SheetsClient
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # don't log every outbound request
@@ -25,37 +24,15 @@ log = logging.getLogger("api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    if not getattr(app.state, "supabase", None):
-        app.state.supabase = SupabaseClient(settings.supabase_base, settings.supabase_secret_key)
-
-    sync_task = None
+    if not getattr(app.state, "sheets", None):
+        app.state.sheets = SheetsClient(settings.sheets_webhook_url, settings.sheets_webhook_secret)
     if settings.calendly_personal_access_token and not getattr(app.state, "calendly", None):
         app.state.calendly = CalendlyClient(settings.calendly_personal_access_token)
         app.state.slots = SlotService(app.state.calendly, settings.calendly_url)
-        if settings.calendly_sync_interval_seconds > 0:
-            sync_task = asyncio.create_task(
-                _sync_loop(app.state.supabase, app.state.calendly, app.state.slots, settings.calendly_sync_interval_seconds)
-            )
     yield
-    if sync_task:
-        sync_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await sync_task
     if getattr(app.state, "calendly", None):
         await app.state.calendly.aclose()
-    await app.state.supabase.aclose()
-
-
-async def _sync_loop(db, calendly, slots, interval: int) -> None:
-    """Keep the meetings table in step with Calendly (new bookings, cancellations, reschedules)."""
-    while True:
-        try:
-            result = await sync_from_api(db, calendly, days_back=30)
-            slots.invalidate()
-            log.info("Calendly sync: %s", result)
-        except Exception:
-            log.exception("Calendly sync failed; will retry")
-        await asyncio.sleep(interval)
+    await app.state.sheets.aclose()
 
 
 def create_app() -> FastAPI:
