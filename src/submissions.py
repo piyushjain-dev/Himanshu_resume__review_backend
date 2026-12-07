@@ -33,8 +33,8 @@ async def read_upload(file: UploadFile | None) -> tuple[str | None, str | None, 
     return file.filename, file.content_type, data
 
 
-async def check_email_domain(email: str, errors: dict[str, str]) -> None:
-    if "email" in errors or not get_settings().email_dns_check:
+async def check_email_domain(email: str | None, errors: dict[str, str]) -> None:
+    if not email or "email" in errors or not get_settings().email_dns_check:
         return
     domain = email.rpartition("@")[2]
     if not await run_in_threadpool(v.domain_accepts_mail, domain):
@@ -149,7 +149,7 @@ async def submit_candidate(
     )
     row = {
         "Full name": v.check_name(full_name, errors),
-        "Email": v.check_email(email, errors),
+        "Email": v.check_email(email, errors, required=False),
         "Phone": v.check_phone(phone, errors, required=True),
         "LinkedIn": v.check_linkedin(linkedin_url, errors),
         "Target role": v.check_one(
@@ -188,7 +188,7 @@ async def submit_reviewer(
         errors["experience"] = "Please select from the listed options."
     row = {
         "Full name": v.check_name(full_name, errors),
-        "Email": v.check_email(email, errors),
+        "Email": v.check_email(email, errors, required=False),
         "WhatsApp": v.check_phone(whatsapp, errors, "whatsapp", required=True, label="WhatsApp number"),
         "LinkedIn": v.check_linkedin(linkedin_url, errors),
         "Designation": v.check_short_text(designation, errors, "designation", "Current designation"),

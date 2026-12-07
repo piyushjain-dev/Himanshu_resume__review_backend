@@ -74,6 +74,14 @@ def test_candidate_optional_fields_can_be_empty(client, db):
     assert row["LinkedIn"] is None and row["Pain points"] is None
 
 
+def test_email_optional_on_both_forms(client, db):
+    assert client.post("/api/candidates", data={**CANDIDATE, "email": ""}, files=pdf()).status_code == 201
+    assert client.post("/api/reviewers", data={**REVIEWER, "email": ""}, files=pdf()).status_code == 201
+    assert db.tabs["candidates"][0]["Email"] is None and db.tabs["reviewers"][0]["Email"] is None
+    r = client.post("/api/candidates", data={**CANDIDATE, "email": "not-an-email"}, files=pdf())
+    assert r.status_code == 422 and "email" in r.json()["fields"]  # if given, it must still be valid
+
+
 def test_candidate_phone_required(client):
     r = client.post("/api/candidates", data={**CANDIDATE, "phone": ""}, files=pdf())
     assert r.status_code == 422 and r.json()["fields"]["phone"] == "Phone number is required."
@@ -87,7 +95,7 @@ def test_reviewer_linkedin_optional(client, db):
 def test_candidate_missing_required_fields(client, db):
     r = client.post("/api/candidates", data={})
     assert r.status_code == 422
-    assert set(r.json()["fields"]) == {"email", "full_name", "phone", "target_role", "job_search_challenge", "resume"}
+    assert set(r.json()["fields"]) == {"full_name", "phone", "target_role", "job_search_challenge", "resume"}
     assert db.tabs["candidates"] == [] and db.files == {}
 
 
@@ -188,7 +196,7 @@ def test_reviewer_valid_submission(client, db):
 def test_reviewer_required_fields(client):
     r = client.post("/api/reviewers", data={"full_name": "Raj"})
     assert r.status_code == 422
-    assert set(r.json()["fields"]) == {"email", "whatsapp", "designation", "experience", "areas", "resume"}
+    assert set(r.json()["fields"]) == {"whatsapp", "designation", "experience", "areas", "resume"}
 
 
 def test_reviewer_options_must_be_listed(client, db):

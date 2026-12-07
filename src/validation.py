@@ -29,11 +29,13 @@ def check_name(value: str | None, errors: dict[str, str], field: str = "full_nam
     return name
 
 
-def check_email(value: str | None, errors: dict[str, str], field: str = "email") -> str:
+def check_email(value: str | None, errors: dict[str, str], field: str = "email", *, required: bool = True) -> str | None:
     raw = clean_text(value)
     if not raw:
-        errors[field] = "Email is required."
-        return raw
+        if required:
+            errors[field] = "Email is required."
+            return raw
+        return None
     if len(raw) > 254:
         errors[field] = "Email is too long."
         return raw
