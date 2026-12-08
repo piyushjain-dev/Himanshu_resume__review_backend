@@ -45,7 +45,7 @@ def test_candidate_valid_submission_stores_row_and_file(client, db):
     assert row["ID"] == sid
     assert row["Email"] == "jane.doe@example.com" and row["Full name"] == "Jane Doe"
     assert row["Phone"] == "+919876543210" and row["LinkedIn"] == "https://linkedin.com/in/janedoe"
-    assert row["Target role"] == "Product" and row["Challenge"] == "Not able to crack interviews"
+    assert row["Target role"] == ["Product"] and row["Challenge"] == ["Not able to crack interviews"]
     [(filename, (data, mime))] = db.files.items()
     assert filename == f"candidate - Jane Doe - {sid[:8]}.pdf" and data == PDF_BYTES and mime == "application/pdf"
     assert row["Resume"].endswith(filename)
@@ -53,12 +53,23 @@ def test_candidate_valid_submission_stores_row_and_file(client, db):
 
 
 def test_candidate_other_role_and_challenge(client, db):
-    data = {**CANDIDATE, "target_role": "Other", "role_other": "  Data   Analyst ",
-            "job_search_challenge": "Other", "challenge_other": "Visa sponsorship"}
+    data = {**CANDIDATE, "target_role": ["Other", "QA"], "role_other": "  Data   Analyst ",
+            "job_search_challenge": ["Other", "No response from recruiters"], "challenge_other": "Visa sponsorship"}
     r = client.post("/api/candidates", data=data, files=pdf())
     assert r.status_code == 201, r.text
     row = db.tabs["candidates"][0]
-    assert row["Target role"] == "Data Analyst" and row["Challenge"] == "Other: Visa sponsorship"
+    assert row["Target role"] == ["QA", "Data Analyst"]
+    assert row["Challenge"] == ["No response from recruiters", "Other: Visa sponsorship"]
+
+
+def test_candidate_multiple_roles_and_challenges(client, db):
+    data = {**CANDIDATE, "target_role": ["DevOps", "Software Engineer", "DevOps"],
+            "job_search_challenge": ["Not able to track applications", "Finding the relevant jobs"]}
+    r = client.post("/api/candidates", data=data, files=pdf())
+    assert r.status_code == 201, r.text
+    row = db.tabs["candidates"][0]
+    assert row["Target role"] == ["Software Engineer", "DevOps"]  # form order, duplicates merged
+    assert row["Challenge"] == ["Finding the relevant jobs", "Not able to track applications"]
 
 
 def test_candidate_other_needs_text(client):

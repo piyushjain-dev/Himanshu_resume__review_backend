@@ -134,29 +134,28 @@ async def submit_candidate(
     email: str | None,
     phone: str | None,
     linkedin_url: str | None,
-    target_role: str | None,
+    target_role: list[str] | None,
     role_other: str | None,
-    job_search_challenge: str | None,
+    job_search_challenge: list[str] | None,
     challenge_other: str | None,
     pain_points: str | None,
     resume: UploadFile | None,
     resume_token: str | None = None,
 ) -> str:
     errors: dict[str, str] = {}
-    challenge = v.check_one(
-        job_search_challenge, challenge_other, errors, "job_search_challenge", JOB_SEARCH_CHALLENGES,
-        empty_message="Please pick your biggest job search challenge.", other_label="challenge",
-    )
     row = {
         "Full name": v.check_name(full_name, errors),
         "Email": v.check_email(email, errors, required=False),
         "Phone": v.check_phone(phone, errors, required=True),
         "LinkedIn": v.check_linkedin(linkedin_url, errors),
-        "Target role": v.check_one(
+        "Target role": v.check_many(
             target_role, role_other, errors, "target_role", CANDIDATE_ROLES,
             empty_message="Please pick the role you're looking for.", other_label="role",
         ),
-        "Challenge": challenge if job_search_challenge != "Other" or not challenge else f"Other: {challenge}",
+        "Challenge": v.check_many(
+            job_search_challenge, challenge_other, errors, "job_search_challenge", JOB_SEARCH_CHALLENGES,
+            empty_message="Please pick your job search challenge.", other_label="challenge", other_prefix="Other: ",
+        ),
         "Pain points": v.check_long_text(pain_points, errors, "pain_points", required=False, label="Pain points"),
     }
     file = await _resume(resume, resume_token, errors)

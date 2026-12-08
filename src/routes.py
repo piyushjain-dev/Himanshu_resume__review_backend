@@ -61,9 +61,9 @@ async def create_candidate(
     email: str = Form(""),
     phone: str = Form(""),
     linkedin_url: str = Form(""),
-    target_role: str = Form(""),
+    target_role: list[str] = Form([]),  # checkboxes: may repeat
     role_other: str = Form(""),
-    job_search_challenge: str = Form(""),
+    job_search_challenge: list[str] = Form([]),  # checkboxes: may repeat
     challenge_other: str = Form(""),
     pain_points: str = Form(""),
     resume_token: str = Form(""),

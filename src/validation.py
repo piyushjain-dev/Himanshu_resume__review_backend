@@ -82,8 +82,8 @@ def check_short_text(
     return text
 
 
-def check_one(
-    value: str | None,
+def check_many(
+    values: list[str] | None,
     other: str | None,
     errors: dict[str, str],
     field: str,
@@ -91,21 +91,27 @@ def check_one(
     *,
     empty_message: str,
     other_label: str,
-) -> str:
-    """Single choice from `options`, or "Other" with a typed answer (returned as that answer)."""
-    choice = clean_text(value)
-    if choice == "Other":
+    other_prefix: str = "",
+) -> list[str]:
+    """Multi-select from `options`, plus "Other" with a typed answer. Returned in the form's order,
+    the typed answer last (as `other_prefix + text`). A single value still works."""
+    picked = {clean_text(x) for x in (values or []) if clean_text(x)}
+    if not picked:
+        errors[field] = empty_message
+        return []
+    if not picked <= set(options) | {"Other"}:
+        errors[field] = "Please select from the listed options."
+        return []
+    out = [o for o in options if o in picked]
+    if "Other" in picked:
         text = " ".join(clean_text(other).split())
         if not text:
             errors[field] = f"Please type your {other_label}."
         elif len(text) > 100:
             errors[field] = f"Your {other_label} must be 100 characters or fewer."
-        return text
-    if not choice:
-        errors[field] = empty_message
-    elif choice not in options:
-        errors[field] = "Please select from the listed options."
-    return choice
+        else:
+            out.append(other_prefix + text)
+    return out
 
 
 def check_linkedin(
