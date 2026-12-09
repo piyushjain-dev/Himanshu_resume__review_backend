@@ -103,7 +103,7 @@ async def test_confirm_booking_records_meeting(svc, db):
     r = await confirm_booking(db, svc, INV)
     assert r["status"] == "scheduled"
     [m] = db.tabs["meetings"]
-    assert m["Calendly invitee"] == INV and m["Email"] == "asha@example.com" and m["Booked via"] == "Calendly form"
+    assert m["Calendly invitee"] == INV and m["Email"] == "asha@example.com" and m["Booked via"] == "Calendly link"
     await confirm_booking(db, svc, INV)  # idempotent
     assert len(db.tabs["meetings"]) == 1
 
@@ -305,6 +305,16 @@ async def test_sheets_client_payload_and_redirect():
     assert seen["values"] == ["'=HYPERLINK(\"x\")", "'+919876543210", "A, B", "", RESUME]
     assert base64.b64decode(seen["file"]["data"]) == b"%PDF-1" and seen["file"]["name"] == "c.pdf"
     assert seen["file"]["mime"] == "application/pdf"
+    # the file's fingerprint lets the script reuse a resume already in Drive (same bytes -> same value)
+    import hashlib
+    assert seen["file"]["sha256"] == hashlib.sha256(b"%PDF-1").hexdigest()
+    sent = []
+    same = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(
+        lambda req: sent.append(json.loads(req.content)["file"]["sha256"]) or httpx.Response(200, json={"ok": True, "resume_url": "https://drive.google.com/file/d/3"})))
+    await same.upload(b"%PDF-same", "first-name.pdf", "application/pdf")
+    await same.upload(b"%PDF-same", "renamed.pdf", "application/pdf")
+    await same.upload(b"%PDF-other", "first-name.pdf", "application/pdf")
+    assert sent[0] == sent[1] != sent[2]
 
     up = SheetsClient("https://x/exec", "s", transport=httpx.MockTransport(
         lambda req: httpx.Response(200, json={"ok": True, "resume_url": "https://drive.google.com/file/d/2"})))

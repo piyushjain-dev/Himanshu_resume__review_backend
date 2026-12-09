@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     calendly_url: str = ""
     calendly_personal_access_token: str = ""
+    # How often (seconds) the meetings tab is checked against Calendly for cancellations and reschedules. 0 = off.
+    meeting_sync_seconds: int = 60
 
     whatsapp_community_url: str = ""
     instagram_url: str = ""

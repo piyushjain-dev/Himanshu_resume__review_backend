@@ -22,10 +22,14 @@ function doPost(e) {
   }
   if (SECRET === 'CHANGE_ME' || body.secret !== SECRET) return reply({ ok: false, error: 'unauthorized' });
   if (body.action === 'upload') {
+    const uploadLock = LockService.getScriptLock();
+    uploadLock.waitLock(30000);  // two uploads of the same file at once must not both save it
     try {
       return reply({ ok: true, resume_url: saveFile(body.file) });
     } catch (err) {
       return reply({ ok: false, error: String(err) });
+    } finally {
+      uploadLock.releaseLock();
     }
   }
   if (TABS.indexOf(body.tab) < 0) return reply({ ok: false, error: 'unknown tab' });
@@ -51,9 +55,27 @@ function doPost(e) {
   }
 }
 
+/**
+ * Saves a resume in the Drive folder and returns its link. The same file (same bytes, whatever its name) is
+ * saved only once: the backend sends its SHA-256, and the script remembers which Drive file each one went to
+ * (Script Properties), so uploading it again returns the existing file's link.
+ */
 function saveFile(file) {
+  const hash = /^[0-9a-f]{64}$/.test(file.sha256 || '') ? file.sha256 : '';
+  const props = PropertiesService.getScriptProperties();
+  if (hash) {
+    const id = props.getProperty('resume_' + hash);
+    if (id) {
+      try {
+        const existing = DriveApp.getFileById(id);
+        if (!existing.isTrashed()) return existing.getUrl();
+      } catch (err) { /* deleted for good: save it again below */ }
+    }
+  }
   const blob = Utilities.newBlob(Utilities.base64Decode(file.data), file.mime || 'application/pdf', file.name);
-  return DriveApp.getFolderById(FOLDER_ID).createFile(blob).getUrl();
+  const saved = DriveApp.getFolderById(FOLDER_ID).createFile(blob);
+  if (hash) props.setProperty('resume_' + hash, saved.getId());
+  return saved.getUrl();
 }
 
 function getTab(name, headers) {

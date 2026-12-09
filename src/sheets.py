@@ -5,6 +5,7 @@ The backend never talks to Google directly: it calls a small Google Apps Script 
 """
 
 import base64
+import hashlib
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -57,7 +58,7 @@ class SheetsClient:
         """Save a resume in the Drive folder (no sheet row) and return its Drive link."""
         data = await self._call({
             "secret": self.secret, "action": "upload",
-            "file": {"name": filename, "mime": mime, "data": base64.b64encode(file).decode()},
+            "file": _file(file, filename, mime),
         })
         url = data.get("resume_url") or ""
         if not url.startswith("https://"):
@@ -95,5 +96,11 @@ class SheetsClient:
         if unique:
             body["unique"] = unique
         if file is not None:
-            body["file"] = {"name": filename, "mime": mime, "data": base64.b64encode(file).decode()}
+            body["file"] = _file(file, filename, mime)
         return await self._call(body)
+
+
+def _file(data: bytes, filename: str, mime: str) -> dict[str, str]:
+    """A file for the script. `sha256` (the same for the same file, whatever its name) lets the script reuse a
+    resume that is already in Drive instead of saving it twice."""
+    return {"name": filename, "mime": mime, "data": base64.b64encode(data).decode(), "sha256": hashlib.sha256(data).hexdigest()}

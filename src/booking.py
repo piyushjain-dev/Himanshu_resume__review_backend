@@ -203,7 +203,7 @@ async def confirm_booking(db: SheetsClient, slots: SlotService, invitee_uri: str
         raise HttpError(404, "Booking not found.")
     status = cal.meeting_status_for(invitee, event)
     try:
-        await db.append("meetings", cal.meeting_row(invitee, event, status, "Calendly form"), unique="Calendly invitee")
+        await db.append("meetings", cal.sync_row(invitee, event), unique="Calendly invitee")
     except SheetsError:
         log.exception("Booked in Calendly but could not add it to the meetings sheet")
     slots.invalidate()

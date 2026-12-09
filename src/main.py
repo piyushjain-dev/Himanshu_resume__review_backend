@@ -1,5 +1,6 @@
 """FastAPI application entry point.  Run: uv run uvicorn src.main:app --reload --port 8787"""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -12,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import get_settings
 from .booking import SlotService
 from .calendly import CalendlyClient
+from .meeting_sync import MeetingSync
 from .routes import router
 from .security import HttpError, SecurityMiddleware
 from .sheets import SheetsClient
@@ -29,7 +31,13 @@ async def lifespan(app: FastAPI):
     if settings.calendly_personal_access_token and not getattr(app.state, "calendly", None):
         app.state.calendly = CalendlyClient(settings.calendly_personal_access_token)
         app.state.slots = SlotService(app.state.calendly, settings.calendly_url)
+    sync_task = None
+    if getattr(app.state, "slots", None) and settings.meeting_sync_seconds > 0:
+        sync = MeetingSync(app.state.slots, app.state.sheets)
+        sync_task = asyncio.create_task(sync.run_forever(settings.meeting_sync_seconds))
     yield
+    if sync_task:
+        sync_task.cancel()
     if getattr(app.state, "calendly", None):
         await app.state.calendly.aclose()
     await app.state.sheets.aclose()
