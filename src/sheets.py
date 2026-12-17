@@ -1,4 +1,5 @@
-"""Saves rows to the Google Sheet (tabs: candidates, reviewers, meetings) and resumes (PDF/DOCX) to the Drive folder.
+"""Saves rows to the Google Sheet (tabs: candidates, reviewers, meetings, reviews) and resumes (PDF/DOCX) to the
+Drive folder, and reads the reviews tab back for the public reviews page.
 
 The backend never talks to Google directly: it calls a small Google Apps Script web app
 (apps_script/Code.gs) that runs as the sheet's owner. A shared secret proves the call is ours.
@@ -64,6 +65,13 @@ class SheetsClient:
         if not url.startswith("https://"):
             raise SheetsError(f"Apps Script upload returned no link: {str(data)[:200]}")
         return url
+
+    async def read(self, tab: str) -> list[dict[str, str]]:
+        """All rows of a tab as {header: text shown in the cell}. The script only allows tabs meant to be public."""
+        data = await self._call({"secret": self.secret, "action": "list", "tab": tab})
+        headers = [str(h) for h in data.get("headers") or []]
+        rows = data.get("rows") or []
+        return [dict(zip(headers, (str(c) for c in r))) for r in rows if isinstance(r, list)]
 
     async def _call(self, body: dict[str, Any]) -> dict[str, Any]:
         try:

@@ -6,12 +6,15 @@
  * The backend POSTs JSON, either
  *   { secret, action: 'upload', file: { name, mime, data(base64) } }  -> saves the resume in the Drive folder, returns its link
  *   { secret, tab, headers[], values[], unique?, file? }              -> adds (or updates) a row; file optional
- * Each tab (candidates / reviewers / meetings) and its header row are created on first use.
+ *   { secret, action: 'list', tab }                                   -> all rows of a public tab (only 'reviews')
+ * Each tab (candidates / reviewers / meetings / reviews) and its header row are created on first use.
+ * In the reviews tab the Status column is a checkbox: untick it to hide that review from the website.
  */
 
 const SECRET = 'CHANGE_ME';  // same long random value as SHEETS_WEBHOOK_SECRET in the backend .env
 const FOLDER_ID = '1P10L1wjF6aiEhwLC4LAqjLj3LeZrnbdu';  // Drive folder for resumes (PDF / DOCX)
-const TABS = ['candidates', 'reviewers', 'meetings'];
+const TABS = ['candidates', 'reviewers', 'meetings', 'reviews'];
+const READABLE_TABS = ['reviews'];  // the only tab the website may read back (it is shown publicly)
 
 function doPost(e) {
   let body;
@@ -32,6 +35,13 @@ function doPost(e) {
       uploadLock.releaseLock();
     }
   }
+  if (body.action === 'list') {
+    if (READABLE_TABS.indexOf(body.tab) < 0) return reply({ ok: false, error: 'tab not readable' });
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(body.tab);
+    if (!sheet || sheet.getLastRow() < 1) return reply({ ok: true, headers: [], rows: [] });
+    const values = sheet.getRange(1, 1, sheet.getLastRow(), sheet.getLastColumn()).getDisplayValues();
+    return reply({ ok: true, headers: values[0], rows: values.slice(1) });
+  }
   if (TABS.indexOf(body.tab) < 0) return reply({ ok: false, error: 'unknown tab' });
 
   const lock = LockService.getScriptLock();
@@ -44,9 +54,16 @@ function doPost(e) {
       resumeUrl = saveFile(body.file);
       for (let i = 0; i < values.length; i++) if (values[i] === '{{resume}}') values[i] = resumeUrl;
     }
-    const row = existingRow(sheet, body.headers, body.unique, values);
+    let row = existingRow(sheet, body.headers, body.unique, values);
     if (row) sheet.getRange(row, 1, 1, values.length).setValues([values]);
-    else sheet.appendRow(values);
+    else { sheet.appendRow(values); row = sheet.getLastRow(); }
+    const status = body.tab === 'reviews' ? body.headers.indexOf('Status') : -1;
+    if (status >= 0) {  // a tick box to show / hide the review on the website (meetings keep their text Status)
+      const box = sheet.getRange(row, status + 1);
+      const on = String(values[status]).toUpperCase() === 'TRUE';
+      box.insertCheckboxes();
+      box.setValue(on);
+    }
     return reply({ ok: true, resume_url: resumeUrl });
   } catch (err) {
     return reply({ ok: false, error: String(err) });
@@ -103,7 +120,7 @@ function reply(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-/** Run once from the editor (select setup -> Run) to create the three tabs and grant Drive access. */
+/** Run once from the editor (select setup -> Run) to create the tabs and grant Drive access. */
 function setup() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
   TABS.forEach(function (t) { if (!book.getSheetByName(t)) book.insertSheet(t); });

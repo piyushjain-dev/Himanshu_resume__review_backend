@@ -1,12 +1,12 @@
-"""Public endpoints: health, public config, the two submission forms, and booking."""
+"""Public endpoints: health, public config, the submission forms, booking, and community reviews."""
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from . import booking, submissions, validation
+from . import booking, reviews, submissions, validation
 from .config import CANDIDATE_ROLES, EXPERIENCE_OPTIONS, JOB_SEARCH_CHALLENGES, REVIEWER_AREAS, Settings, get_settings
 from .security import HttpError, ValidationFailed, client_ip, limiter, submission_rate_limit
 from .sheets import SheetsClient
@@ -102,6 +102,29 @@ async def create_reviewer(
         resume_token=resume_token,
     )
     return {"submission_id": submission_id}
+
+
+@router.post("/reviews", status_code=201, dependencies=[Depends(submission_rate_limit)])
+async def create_review(
+    background: BackgroundTasks,
+    full_name: str = Form(""),
+    rating: str = Form(""),
+    linkedin_url: str = Form(""),
+    feedback: str = Form(""),
+    website: str = Form(""),  # honeypot
+    db: SheetsClient = Depends(get_sheets),
+) -> dict:
+    """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo is added afterwards."""
+    submissions.reject_spam(website)
+    review_id, row = await reviews.submit_review(db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback)
+    background.add_task(reviews.add_photo, db, row)
+    return {"review_id": review_id}
+
+
+@router.get("/reviews")
+async def list_reviews(db: SheetsClient = Depends(get_sheets)) -> dict:
+    """Reviews whose Status is ticked in the sheet, newest first."""
+    return await reviews.public_reviews(db)
 
 
 @router.get("/slots/month")

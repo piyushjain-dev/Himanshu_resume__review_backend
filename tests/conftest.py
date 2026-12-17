@@ -34,7 +34,7 @@ class FakeSheets:
     """In-memory stand-in for SheetsClient: tabs of rows (column name -> value) plus uploaded files."""
 
     def __init__(self) -> None:
-        self.tabs: dict[str, list[dict[str, Any]]] = {"candidates": [], "reviewers": [], "meetings": []}
+        self.tabs: dict[str, list[dict[str, Any]]] = {"candidates": [], "reviewers": [], "meetings": [], "reviews": []}
         self.files: dict[str, bytes] = {}
         self.fail = False
 
@@ -62,6 +62,23 @@ class FakeSheets:
         return {"ok": True}
 
 
+    async def read(self, tab):
+        if self.fail:
+            raise SheetsError("boom")
+        return [{k: str(v) for k, v in row.items()} for row in self.tabs[tab]]
+
+
+@pytest.fixture(autouse=True)
+def no_linkedin(monkeypatch):
+    """Tests never call LinkedIn: the photo lookup finds nothing unless a test says otherwise."""
+    import src.reviews
+
+    async def none(url, transport=None):
+        return ""
+
+    monkeypatch.setattr(src.reviews, "linkedin_photo", none)
+
+
 @pytest.fixture
 def db():
     return FakeSheets()
@@ -70,6 +87,9 @@ def db():
 @pytest.fixture
 def client(db):
     limiter.reset()
+    from src.reviews import feed
+    feed._data = None
+    feed.clear()
     app = create_app()
     app.state.sheets = db
     with TestClient(app) as c:
