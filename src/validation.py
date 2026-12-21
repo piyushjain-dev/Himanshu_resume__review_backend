@@ -2,6 +2,8 @@
 
 import logging
 import re
+
+import phonenumbers
 from functools import lru_cache
 from urllib.parse import urlparse
 
@@ -11,7 +13,6 @@ from .config import MAX_RESUME_BYTES
 
 log = logging.getLogger(__name__)
 
-PHONE_RE = re.compile(r"^\+?\d{7,15}$")  # digits, country code optional
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -59,13 +60,17 @@ def check_phone(
         if required:
             errors[field] = f"{label} is required."
         return None
-    compact = re.sub(r"[\s\-().]", "", raw)
-    if compact.startswith("00"):
-        compact = "+" + compact[2:]
-    if not PHONE_RE.match(compact):
-        errors[field] = "Enter a valid phone number (digits only, 7 to 15 of them)."
+    if re.search(r"[^\d\s+\-().]", raw):  # only digits and the usual separators (no letters "1-800-FLOWERS")
+        errors[field] = "Enter a valid phone number for the selected country."
         return None
-    return compact
+    try:
+        number = phonenumbers.parse(raw, "IN")  # no country code: an Indian number
+    except phonenumbers.NumberParseException:
+        number = None
+    if number is None or not phonenumbers.is_valid_number(number):
+        errors[field] = "Enter a valid phone number for the selected country."
+        return None
+    return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.INTERNATIONAL)  # "+91 98765 43210"
 
 
 def check_short_text(

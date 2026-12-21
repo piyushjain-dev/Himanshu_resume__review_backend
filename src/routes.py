@@ -114,14 +114,15 @@ async def create_review(
     rating: str = Form(""),
     linkedin_url: str = Form(""),
     feedback: str = Form(""),
+    role: str = Form(""),
     website: str = Form(""),  # honeypot
     db: SheetsClient = Depends(get_sheets),
     settings: Settings = Depends(get_settings),
 ) -> dict:
-    """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo, role and experience
-    are added afterwards."""
+    """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo is added afterwards."""
     submissions.reject_spam(website)
-    review_id, row = await reviews.submit_review(db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback)
+    review_id, row = await reviews.submit_review(
+        db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback, role=role)
     background.add_task(reviews.add_linkedin_data, db, row, getattr(request.app.state, "brightdata", None),
                         Path(settings.review_photo_dir))
     return {"review_id": review_id}
@@ -138,7 +139,7 @@ async def review_photo(name: str, settings: Settings = Depends(get_settings)) ->
 
 @router.get("/reviews")
 async def list_reviews(db: SheetsClient = Depends(get_sheets)) -> dict:
-    """Reviews whose Status is ticked in the sheet, most experienced first, then newest."""
+    """Reviews whose Status is ticked in the sheet: ranked ones first, then newest."""
     return await reviews.public_reviews(db)
 
 

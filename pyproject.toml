@@ -12,6 +12,7 @@ dependencies = [
     "email-validator>=2.2",
     "certifi>=2026.11.20",
     "tzdata>=2026.6",
+    "phonenumbers>=9.0.46",
 ]
 
 [dependency-groups]

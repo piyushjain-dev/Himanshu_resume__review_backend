@@ -77,7 +77,7 @@ def no_linkedin(monkeypatch):
     import src.reviews
 
     async def none(url, transport=None):
-        return {"photo": "", "role": ""}
+        return {"photo": ""}
 
     monkeypatch.setattr(src.reviews, "linkedin_profile", none)
 

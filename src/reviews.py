@@ -3,13 +3,18 @@
 Each review is a row in the sheet's "reviews" tab. The Status column is not on the form: it is a checkbox in
 the sheet, ticked (shown) for new reviews. Untick it to hide a review from the page.
 
-After a review is saved, the reviewer's LinkedIn photo, role and experience are looked up once through Bright
-Data (see linkedin_data.py); the photo is kept on this server because LinkedIn's photo links expire. Reviews
-that were never looked up (older ones, or ones saved while Bright Data was off) are filled in by a background job.
-The "Fetched" column records the lookup, so nobody is paid for twice. Without Bright Data, a direct (usually
-refused) LinkedIn request is tried instead. Photo, Role and Experience can always be filled or corrected by hand
-in the sheet (Experience like "3+ years", "Student" or "Fresher"); a lookup never overwrites them. Cards are
-sorted by experience, most first.
+The reviewer types their role on the form (e.g. "Full Stack Developer"). After a review is saved, their LinkedIn
+photo is looked up once through Bright Data (see linkedin_data.py) and kept on this server, because LinkedIn's
+photo links expire. Reviews that were never looked up (older ones, or ones saved while Bright Data was off) are
+filled in by a background job. The "Fetched" column records the lookup, so nobody is paid for twice. Without
+Bright Data, a direct (usually refused) LinkedIn request is tried instead. Photo and Role can always be filled or
+corrected by hand in the sheet; a lookup never overwrites them.
+
+Order on the page: put a number in the sheet's Rank column to pin a review (1 = first, 2 = second, ...). Reviews
+without a Rank come after the ranked ones, newest first.
+
+The sheet's ID, Experience and Fetched columns are for the server only (Experience is no longer used and stays
+empty; it is kept so the columns after it don't move).
 """
 
 import asyncio
@@ -35,6 +40,7 @@ log = logging.getLogger(__name__)
 TAB = "reviews"
 FEEDBACK_MIN = 10
 FEEDBACK_MAX = 1000
+ROLE_MAX = 60
 # New reviews show on the page straight away; untick Status in the sheet to hide one.
 NEW_REVIEW_STATUS = "TRUE"
 CACHE_SECONDS = 60
@@ -60,6 +66,7 @@ async def submit_review(
     rating: str | None,
     linkedin_url: str | None,
     feedback: str | None,
+    role: str | None = None,
 ) -> tuple[str, dict]:
     """Validate and save a review. Returns its ID and the saved row (the photo is added to it later)."""
     errors: dict[str, str] = {}
@@ -68,6 +75,11 @@ async def submit_review(
     linkedin = v.check_linkedin(linkedin_url, errors, required=True)
     if linkedin and not urlparse(linkedin).path.lower().startswith("/in/"):
         errors["linkedin_url"] = "Please share your LinkedIn profile link, e.g. https://www.linkedin.com/in/your-name."
+    job = " ".join(v.clean_text(role).split())
+    if not job:
+        errors["role"] = "Please tell us your role, e.g. Full Stack Developer."
+    elif len(job) > ROLE_MAX:
+        errors["role"] = f"Your role must be {ROLE_MAX} characters or fewer."
     text = v.check_long_text(feedback, errors, "feedback", required=True, label="Your feedback", max_len=FEEDBACK_MAX)
     if text and len(text) < FEEDBACK_MIN and "feedback" not in errors:
         errors["feedback"] = f"Please write a little more (at least {FEEDBACK_MIN} characters)."
@@ -83,9 +95,10 @@ async def submit_review(
         "Status": NEW_REVIEW_STATUS,
         "ID": review_id,
         "Photo": "",
-        "Role": "",
+        "Role": job,
         "Experience": "",
         "Fetched": "",
+        "Rank": "",
     }
     try:
         await db.append(TAB, row)
@@ -107,32 +120,23 @@ def _meta(page: str, prop: str) -> str:
     return html.unescape(found.group(1)).strip() if found else ""
 
 
-def headline_role(og_title: str) -> str:
-    """The role in a public profile's title, "Name - Role - Company | LinkedIn" -> "Role"."""
-    parts = [p.strip() for p in re.sub(r"\s*\|\s*LinkedIn\s*$", "", og_title).split(" - ")]
-    return parts[1][:80] if len(parts) > 1 and parts[1] else ""
-
-
 async def linkedin_profile(profile_url: str, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
-    """The photo and role shown on a public LinkedIn profile; empty values when LinkedIn doesn't share them."""
+    """The photo shown on a public LinkedIn profile; empty when LinkedIn doesn't share it."""
     try:
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, transport=transport,
                                      headers={"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en"}) as http:
             resp = await http.get(profile_url)
     except httpx.HTTPError:
-        return {"photo": "", "role": ""}
+        return {"photo": ""}
     if resp.status_code != 200:
-        return {"photo": "", "role": ""}
+        return {"photo": ""}
     url = _meta(resp.text, "og:image")
-    return {
-        "photo": url if LINKEDIN_PHOTO.match(url) else "",  # LinkedIn's grey placeholder lives elsewhere: skip it
-        "role": headline_role(_meta(resp.text, "og:title")),
-    }
+    return {"photo": url if LINKEDIN_PHOTO.match(url) else ""}  # LinkedIn's grey placeholder lives elsewhere: skip it
 
 
 PHOTO_ROUTE = "/api/reviews/photos/"
 PHOTO_NAME = re.compile(r"^[0-9a-f-]{36}\.(jpg|png|webp)$")
-FIELDS = ("Photo", "Role", "Experience")
+FIELDS = ("Photo",)
 
 
 def _photo_lost(photo: str, photo_dir: Path) -> bool:
@@ -151,12 +155,10 @@ async def _save_photo(bd: BrightData, url: str, review_id: str, photo_dir: Path)
 
 
 async def look_up(db: SheetsClient, bd: BrightData, review_id: str, linkedin: str, photo_dir: Path) -> None:
-    """Fill in one review's photo, role and experience from LinkedIn (only the empty ones), and mark it fetched."""
+    """Fill in one review's photo from LinkedIn (unless it has one), and mark it fetched."""
     record = await bd.profile(linkedin)
-    found = {"Photo": "", "Role": "", "Experience": ""}
+    found = {"Photo": ""}
     if record:
-        found["Role"] = linkedin_data.role(record)
-        found["Experience"] = linkedin_data.experience(record)
         if linkedin_data.photo_url(record):
             found["Photo"] = await _save_photo(bd, linkedin_data.photo_url(record), review_id, photo_dir)
     try:
@@ -183,11 +185,11 @@ async def add_linkedin_data(db: SheetsClient, row: dict, bd: BrightData | None, 
         await look_up(db, bd, row["ID"], row["LinkedIn"], photo_dir)
         return
     found = await linkedin_profile(row["LinkedIn"])
-    if not found["photo"] and not found["role"]:
-        log.info("No LinkedIn photo or role for review %s", row["ID"])
+    if not found["photo"]:
+        log.info("No LinkedIn photo for review %s", row["ID"])
         return
     try:
-        await db.append(TAB, {**row, "Photo": found["photo"], "Role": found["role"]}, unique="ID")
+        await db.append(TAB, {**row, "Photo": found["photo"]}, unique="ID")
     except SheetsError:
         log.exception("Saving the LinkedIn photo for review %s failed", row["ID"])
         return
@@ -237,7 +239,6 @@ def _public(row: dict[str, str]) -> dict | None:
     if photo.startswith(PHOTO_ROUTE) and not PHOTO_NAME.match(photo[len(PHOTO_ROUTE):]):
         photo = ""
     role = " ".join((row.get("Role") or "").split())[:80]
-    experience = " ".join((row.get("Experience") or "").split())[:30]
     return {
         "id": row.get("ID") or "",
         "name": name,
@@ -248,7 +249,7 @@ def _public(row: dict[str, str]) -> dict | None:
         # A photo kept on this server (from the LinkedIn lookup), or any https image link pasted into the sheet.
         "photo": photo if (photo.startswith("https://") or photo.startswith(PHOTO_ROUTE)) and len(photo) < 2000 else None,
         "role": role or None,
-        "experience": experience or None,
+        "rank": rank_of(row.get("Rank")),
     }
 
 
@@ -264,18 +265,22 @@ def nice_date(text: str | None) -> str:
     return text
 
 
-def experience_years(text: str | None) -> float:
-    """For sorting: "10+ years" -> 10, "Fresher" -> 0.5, "Student" (or other words) -> 0, nothing -> -1 (last)."""
-    found = re.search(r"\d+(?:\.\d+)?", text or "")
-    if found:
-        return float(found.group())
-    if "fresher" in (text or "").lower():
-        return 0.5
-    return 0.0 if text else -1.0
+def rank_of(text: str | None) -> float | None:
+    """The Rank column: a number pins the review (smaller shows first); anything else means no rank."""
+    try:
+        value = float((text or "").strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def order(item: dict) -> tuple:
+    """Ranked reviews first (by rank), then the rest. Ties keep the newest first (the list is newest first)."""
+    return (0, item["rank"]) if item["rank"] is not None else (1, 0)
 
 
 class ReviewFeed:
-    """The shown reviews, most experienced first (then newest), read from the sheet at most once a minute."""
+    """The shown reviews in page order (see order()), read from the sheet at most once a minute."""
 
     def __init__(self) -> None:
         self._data: list[dict] | None = None
@@ -296,7 +301,7 @@ class ReviewFeed:
             log.exception("Reading the reviews sheet failed")
             return self._data or []  # keep showing what we had
         items = [r for r in (_public(row) for row in reversed(rows)) if r]
-        items.sort(key=lambda r: -experience_years(r["experience"]))  # most experience first; newest first within
+        items.sort(key=order)
         if version == self._version:  # nothing was saved while we were reading
             self._data, self._at = items, time.monotonic()
         return items

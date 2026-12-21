@@ -19,7 +19,7 @@ JOB_SEARCH_CHALLENGES = (
 )
 
 # Reviewer form
-REVIEWER_AREAS = ("Engineering", "Product", "Design", "Data", "Sales", "Marketing", "Operations", "HR")
+REVIEWER_AREAS = ("Engineering", "Product", "Design", "CA", "Sales", "Marketing", "Operations", "HR")
 EXPERIENCE_OPTIONS = ("1–2 years", "3–5 years", "6–10 years", "10+ years")
 
 class Settings(BaseSettings):

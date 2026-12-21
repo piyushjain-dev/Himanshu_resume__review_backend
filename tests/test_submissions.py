@@ -2,6 +2,8 @@
 
 import pytest
 
+from src.validation import check_phone
+
 from src import validation
 from src.config import MAX_RESUME_BYTES
 
@@ -44,7 +46,7 @@ def test_candidate_valid_submission_stores_row_and_file(client, db):
                          "Challenge", "Pain points", "Resume", "ID"]
     assert row["ID"] == sid
     assert row["Email"] == "jane.doe@example.com" and row["Full name"] == "Jane Doe"
-    assert row["Phone"] == "+919876543210" and row["LinkedIn"] == "https://linkedin.com/in/janedoe"
+    assert row["Phone"] == "+91 98765 43210" and row["LinkedIn"] == "https://linkedin.com/in/janedoe"
     assert row["Target role"] == ["Product"] and row["Challenge"] == ["Not able to crack interviews"]
     [(filename, (data, mime))] = db.files.items()
     assert filename == f"candidate - Jane Doe - {sid[:8]}.pdf" and data == PDF_BYTES and mime == "application/pdf"
@@ -118,12 +120,18 @@ def test_candidate_invalid_formats(client):
     assert set(r.json()["fields"]) == {"email", "phone", "linkedin_url", "target_role", "job_search_challenge"}
 
 
-def test_phone_without_country_code_is_fine(client, db):
-    r = client.post("/api/candidates", data={**CANDIDATE, "phone": "98765 43210"}, files=pdf())
-    assert r.status_code == 201 and db.tabs["candidates"][0]["Phone"] == "9876543210"
-    for bad in ("12345", "98765abc10", "+91 98765 43210 99999 1"):
-        r = client.post("/api/candidates", data={**CANDIDATE, "phone": bad}, files=pdf())
-        assert r.status_code == 422 and "phone" in r.json()["fields"], bad
+def test_phone_is_checked_for_its_country(client, db):
+    r = client.post("/api/candidates", data={**CANDIDATE, "phone": "98765 43210"}, files=pdf())  # no code: India
+    assert r.status_code == 201 and db.tabs["candidates"][0]["Phone"] == "+91 98765 43210"
+    for good, saved in [("+91 98765-43210", "+91 98765 43210"), ("+1 415 555 0132", "+1 415-555-0132"),
+                        ("+44 7911 123456", "+44 7911 123456"), ("+971 50 123 4567", "+971 50 123 4567")]:
+        errors: dict = {}
+        assert check_phone(good, errors) == saved and not errors, good
+    for bad in ("12345", "98765abc10", "+91 98765 4321", "+91 98765 432100", "+44 123", "+999 12345678"):
+        errors = {}
+        assert check_phone(bad, errors) is None and errors["phone"] == "Enter a valid phone number for the selected country.", bad
+    r = client.post("/api/candidates", data={**CANDIDATE, "phone": "12345"}, files=pdf())
+    assert r.status_code == 422 and "phone" in r.json()["fields"]
 
 
 def test_reviewer_company_optional(client, db):
@@ -197,7 +205,7 @@ def test_reviewer_valid_submission(client, db):
     assert list(row) == ["Submitted at", "Full name", "Email", "WhatsApp", "LinkedIn", "Designation",
                          "Company / industry", "Experience", "Areas", "Resume", "ID"]
     assert row["ID"] == r.json()["submission_id"]
-    assert row["WhatsApp"] == "+919876543210" and row["Designation"] == "Senior PM"
+    assert row["WhatsApp"] == "+91 98765 43210" and row["Designation"] == "Senior PM"
     assert row["Experience"] == "6–10 years"
     assert row["Areas"] == ["Engineering", "Product"]  # in the form's order
     assert "reviewer - Raj Kumar" in row["Resume"]

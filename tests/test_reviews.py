@@ -11,6 +11,7 @@ REVIEW = {
     "rating": "5",
     "linkedin_url": "linkedin.com/in/asharao",
     "feedback": "The 1:1 call helped me fix my resume in a day. Got two interview calls the next week!",
+    "role": "  Full Stack   Developer ",
 }
 
 
@@ -19,17 +20,19 @@ def test_review_is_saved_with_a_ticked_status(client, db):
     assert r.status_code == 201, r.text
     [row] = db.tabs["reviews"]
     assert list(row) == ["Submitted at", "Full name", "Rating", "LinkedIn", "Feedback", "Status", "ID", "Photo", "Role",
-                         "Experience", "Fetched"]  # new columns only at the end, so the existing columns never move
+                         "Experience", "Fetched", "Rank"]  # new columns only at the end, so the existing columns never move
     assert row["Full name"] == "Asha Rao" and row["Rating"] == 5
     assert row["LinkedIn"] == "https://linkedin.com/in/asharao"
     assert row["Status"] == "TRUE" and row["ID"] == r.json()["review_id"]
+    assert row["Role"] == "Full Stack Developer"  # from the form, spaces tidied
 
 
 def test_review_validation(client, db):
     r = client.post("/api/reviews", data={"full_name": "", "rating": "7", "linkedin_url": "twitter.com/x", "feedback": "ok"})
     assert r.status_code == 422
     fields = r.json()["fields"]
-    assert set(fields) == {"full_name", "rating", "linkedin_url", "feedback"}
+    assert set(fields) == {"full_name", "rating", "linkedin_url", "feedback", "role"}  # role is required too
+    assert client.post("/api/reviews", data={**REVIEW, "role": "x" * 61}).status_code == 422
     assert db.tabs["reviews"] == []
 
 
@@ -48,7 +51,7 @@ def test_review_long_text_and_formula_safety(client, db):
     assert r.status_code == 201
 
 
-def test_only_ticked_reviews_are_listed_newest_first_when_no_experience_is_set(client, db):
+def test_only_ticked_reviews_are_listed_newest_first(client, db):
     def row(name, status, rating="5", text="Really helpful feedback, thank you!"):
         return {"Submitted at": "18 Dec 2026, 1:05 PM", "Full name": name, "Rating": rating, "LinkedIn": "",
                 "Feedback": text, "Status": status, "ID": name}
@@ -61,7 +64,7 @@ def test_only_ticked_reviews_are_listed_newest_first_when_no_experience_is_set(c
     assert body["count"] == 3 and body["average"] == 4.0
     assert body["reviews"][0] == {"id": "New", "name": "New", "rating": 5, "linkedin": None,
                                   "feedback": "Really helpful feedback, thank you!", "date": "18 Dec 2026", "photo": None,
-                                  "role": None, "experience": None}
+                                  "role": None, "rank": None}
 
 
 def test_list_is_cached_but_a_new_review_shows_at_once(client, db):
@@ -88,18 +91,18 @@ def test_list_survives_a_sheet_outage(client, db):
 PHOTO = "https://media.licdn.com/dms/image/v2/ABC/profile-displayphoto-shrink_200_200/0/1?e=2147483647&v=beta&t=x"
 
 
-def test_linkedin_photo_and_role_are_added_to_the_row_after_saving(client, db, monkeypatch):
+def test_linkedin_photo_is_added_to_the_row_after_saving(client, db, monkeypatch):
     async def found(url, transport=None):
         assert url == "https://linkedin.com/in/asharao"
-        return {"photo": PHOTO, "role": "SDE 2"}
+        return {"photo": PHOTO}
 
     monkeypatch.setattr(reviews, "linkedin_profile", found)
     r = client.post("/api/reviews", data=REVIEW)
     assert r.status_code == 201
     [row] = db.tabs["reviews"]  # the same row is updated, not a second one added
-    assert row["Photo"] == PHOTO and row["Role"] == "SDE 2" and row["Status"] == "TRUE"
+    assert row["Photo"] == PHOTO and row["Role"] == "Full Stack Developer" and row["Status"] == "TRUE"
     shown = client.get("/api/reviews").json()["reviews"][0]
-    assert shown["photo"] == PHOTO and shown["role"] == "SDE 2" and shown["experience"] is None
+    assert shown["photo"] == PHOTO and shown["role"] == "Full Stack Developer"
 
 
 def test_no_photo_shows_initials(client, db):
@@ -116,25 +119,14 @@ def page(status=200, image=PHOTO, title="Asha Rao - SDE 2 - Google | LinkedIn"):
     return httpx.MockTransport(handler)
 
 
-@pytest.mark.parametrize("transport, photo, role", [
-    (page(), PHOTO, "SDE 2"),
-    (page(image="https://static.licdn.com/aero-v1/sc/h/ghost-person.svg"), "", "SDE 2"),  # LinkedIn's grey placeholder
-    (page(image="https://evil.example/x.png", title="Asha Rao | LinkedIn"), "", ""),
-    (page(status=999), "", ""),  # LinkedIn refused the request
+@pytest.mark.parametrize("transport, photo", [
+    (page(), PHOTO),
+    (page(image="https://static.licdn.com/aero-v1/sc/h/ghost-person.svg"), ""),  # LinkedIn's grey placeholder
+    (page(image="https://evil.example/x.png"), ""),
+    (page(status=999), ""),  # LinkedIn refused the request
 ])
-async def test_linkedin_profile_reads_only_real_photos_and_the_role(transport, photo, role):
-    assert await real_linkedin_profile("https://www.linkedin.com/in/x", transport) == {"photo": photo, "role": role}
-
-
-def test_cards_are_sorted_by_experience_most_first(client, db):
-    def row(name, exp, role=""):
-        return {"Full name": name, "Rating": "5", "Feedback": "Great help with my resume", "Status": "TRUE",
-                "Submitted at": "", "LinkedIn": "", "ID": name, "Photo": "", "Role": role, "Experience": exp}
-    db.tabs["reviews"] = [row("Old", ""), row("Student", "Student"), row("Five", "5+ years", "SDE 2"),
-                          row("Ten", "10+ years"), row("Two", "2+ years"), row("New", "")]
-    shown = client.get("/api/reviews").json()["reviews"]
-    assert [r["name"] for r in shown] == ["Ten", "Five", "Two", "Student", "New", "Old"]  # no experience: last, newest first
-    assert shown[1]["role"] == "SDE 2" and shown[1]["experience"] == "5+ years"
+async def test_linkedin_profile_reads_only_real_photos(transport, photo):
+    assert await real_linkedin_profile("https://www.linkedin.com/in/x", transport) == {"photo": photo}
 
 
 def test_a_photo_link_pasted_in_the_sheet_is_used(client, db):
@@ -173,32 +165,12 @@ async def test_a_read_that_started_before_a_new_review_is_not_cached():
 
 
 # ---------- LinkedIn data through Bright Data ----------
-from datetime import date  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from src import linkedin_data  # noqa: E402
 from src.config import get_settings  # noqa: E402
 
-TODAY = date(2026, 12, 21)
 RID = "3edf4247-94e8-4ac5-b745-11ef4e13c06c"
-
-
-@pytest.mark.parametrize("record, role, experience", [
-    ({"position": "SDE 2 at Google", "experience": [{"start_date": "2021-07"}, {"start_date": "2023-01"}]},
-     "SDE 2 at Google", "5+ years"),
-    ({"about": "As a Data Engineer at Genpact, I build pipelines", "current_company": {"name": "Genpact"},
-      "education": [{"title": "SRIT", "end_year": "2023"}]}, "Data Engineer at Genpact", "3+ years"),
-    ({"about": "Embedded Software Engineer with 5+ years of experience", "current_company": {"name": "Enphase Energy"},
-      "education": [{"title": "IIT Guwahati", "end_year": "2021"}]}, "Embedded Software Engineer at Enphase Energy", "5+ years"),
-    ({"about": "I’m an IT student at GCE Karad", "education": [{"title": None, "end_year": "2023-03"}]}, "Student", "Student"),
-    ({"education": [{"title": "NMIMS", "start_year": "2023", "end_year": "2027"}]}, "Student, NMIMS", "Student"),
-    ({"current_company": {"name": "Hevo Data"}, "education": [{"title": "IIIT Nagpur", "end_year": "2026"}]},
-     "Working at Hevo Data", "Fresher"),
-    ({}, "", ""),
-])
-def test_role_and_experience_are_worked_out_from_the_profile(record, role, experience):
-    assert linkedin_data.role(record, TODAY) == role
-    assert linkedin_data.experience(record, TODAY) == experience
 
 
 class FakeBrightData:
@@ -232,7 +204,7 @@ async def test_look_up_fills_only_empty_fields_keeps_the_photo_and_marks_it_fetc
     await reviews.look_up(db, FakeBrightData(RECORD), RID, "https://www.linkedin.com/in/arin/", photo_dir)
     [row] = db.tabs["reviews"]
     assert row["Role"] == "Founder, hand-written"  # typed in the sheet: never overwritten
-    assert row["Experience"] == "Student"
+    assert row["Experience"] == ""  # no longer used
     assert row["Photo"] == f"/api/reviews/photos/{RID}.jpg"
     assert (photo_dir / f"{RID}.jpg").read_bytes() == b"\xff\xd8\xff photo"
     assert row["Fetched"] and "no data" not in row["Fetched"] and row["Status"] == "TRUE"
@@ -260,7 +232,7 @@ def test_new_review_is_looked_up_and_its_photo_is_served_to_the_website(client, 
     assert client.post("/api/reviews", data=REVIEW).status_code == 201
     assert bd.calls == ["https://linkedin.com/in/asharao"]
     shown = client.get("/api/reviews").json()["reviews"][0]
-    assert shown["experience"] == "Student" and shown["role"] == "Student, NMIMS"
+    assert "experience" not in shown and shown["role"] == "Full Stack Developer"  # role: what they typed
     r = client.get(shown["photo"])
     assert r.status_code == 200 and r.content == b"\xff\xd8\xff photo"
     assert r.headers["cross-origin-resource-policy"] == "cross-origin"  # the website is on another domain
@@ -284,3 +256,13 @@ async def test_a_photo_missing_on_this_server_is_fetched_again(db, tmp_path):
                                         ("12/9/2026", "9 Dec 2026"), ("13/45/2026", "13/45/2026"), ("", "")])
 def test_dates_are_shown_the_same_way(raw, shown):
     assert reviews.nice_date(raw) == shown
+
+
+def test_ranked_reviews_come_first_then_newest(client, db):
+    def row(name, rank=""):
+        return {"Full name": name, "Rating": "5", "Feedback": "Great help with my resume", "Status": "TRUE",
+                "Submitted at": "", "LinkedIn": "", "ID": name, "Photo": "", "Role": "", "Experience": "", "Rank": rank}
+    db.tabs["reviews"] = [row("Oldest"), row("PinnedSecond", "2"), row("Middle"), row("PinnedFirst", "1"),
+                          row("Junk rank", "abc"), row("Zero", "0"), row("Newest")]
+    names = [r["name"] for r in client.get("/api/reviews").json()["reviews"]]
+    assert names == ["PinnedFirst", "PinnedSecond", "Newest", "Zero", "Junk rank", "Middle", "Oldest"]
