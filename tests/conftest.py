@@ -1,6 +1,7 @@
 """Test fixtures. Tests never touch the real Google Sheet, Drive or Calendly."""
 
 import os
+import tempfile
 from typing import Any
 
 # Isolated settings — set before the app (and its settings) are imported.
@@ -14,6 +15,8 @@ os.environ.update(
     ALLOWED_ORIGINS="http://localhost:5173",
     TRUST_PROXY_HEADERS="false",
     EMAIL_DNS_CHECK="false",
+    BRIGHTDATA_API_KEY="",  # tests never call Bright Data (it is paid): they use a fake
+    REVIEW_PHOTO_DIR=tempfile.mkdtemp(prefix="review-photos-"),
 )
 
 import pytest  # noqa: E402
@@ -70,13 +73,13 @@ class FakeSheets:
 
 @pytest.fixture(autouse=True)
 def no_linkedin(monkeypatch):
-    """Tests never call LinkedIn: the photo lookup finds nothing unless a test says otherwise."""
+    """Tests never call LinkedIn: the profile lookup finds nothing unless a test says otherwise."""
     import src.reviews
 
     async def none(url, transport=None):
-        return ""
+        return {"photo": "", "role": ""}
 
-    monkeypatch.setattr(src.reviews, "linkedin_photo", none)
+    monkeypatch.setattr(src.reviews, "linkedin_profile", none)
 
 
 @pytest.fixture

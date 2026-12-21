@@ -1,6 +1,7 @@
 """FastAPI application entry point.  Run: uv run uvicorn src.main:app --reload --port 8787"""
 
 import asyncio
+from pathlib import Path
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import get_settings
 from .booking import SlotService
 from .calendly import CalendlyClient
+from . import reviews
+from .linkedin_data import BrightData
 from .meeting_sync import MeetingSync
 from .routes import router
 from .security import HttpError, SecurityMiddleware
@@ -35,9 +38,19 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "slots", None) and settings.meeting_sync_seconds > 0:
         sync = MeetingSync(app.state.slots, app.state.sheets)
         sync_task = asyncio.create_task(sync.run_forever(settings.meeting_sync_seconds))
+    lookup_task = None
+    if settings.brightdata_api_key and not getattr(app.state, "brightdata", None):
+        app.state.brightdata = BrightData(settings.brightdata_api_key, settings.brightdata_dataset_id)
+        if settings.review_lookup_seconds > 0:
+            lookup_task = asyncio.create_task(reviews.look_up_forever(
+                app.state.sheets, app.state.brightdata, Path(settings.review_photo_dir), settings.review_lookup_seconds))
     yield
     if sync_task:
         sync_task.cancel()
+    if lookup_task:
+        lookup_task.cancel()
+    if getattr(app.state, "brightdata", None):
+        await app.state.brightdata.aclose()
     if getattr(app.state, "calendly", None):
         await app.state.calendly.aclose()
     await app.state.sheets.aclose()

@@ -1,9 +1,11 @@
 """Public endpoints: health, public config, the submission forms, booking, and community reviews."""
 
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import booking, reviews, submissions, validation
@@ -107,23 +109,36 @@ async def create_reviewer(
 @router.post("/reviews", status_code=201, dependencies=[Depends(submission_rate_limit)])
 async def create_review(
     background: BackgroundTasks,
+    request: Request,
     full_name: str = Form(""),
     rating: str = Form(""),
     linkedin_url: str = Form(""),
     feedback: str = Form(""),
     website: str = Form(""),  # honeypot
     db: SheetsClient = Depends(get_sheets),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
-    """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo is added afterwards."""
+    """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo, role and experience
+    are added afterwards."""
     submissions.reject_spam(website)
     review_id, row = await reviews.submit_review(db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback)
-    background.add_task(reviews.add_photo, db, row)
+    background.add_task(reviews.add_linkedin_data, db, row, getattr(request.app.state, "brightdata", None),
+                        Path(settings.review_photo_dir))
     return {"review_id": review_id}
+
+
+@router.get("/reviews/photos/{name}")
+async def review_photo(name: str, settings: Settings = Depends(get_settings)) -> FileResponse:
+    """A reviewer's LinkedIn photo, kept on this server. Shown on the website, which lives on another domain."""
+    path = Path(settings.review_photo_dir) / name
+    if not reviews.PHOTO_NAME.match(name) or not path.is_file():
+        raise HttpError(404, "Not found.")
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400", "Cross-Origin-Resource-Policy": "cross-origin"})
 
 
 @router.get("/reviews")
 async def list_reviews(db: SheetsClient = Depends(get_sheets)) -> dict:
-    """Reviews whose Status is ticked in the sheet, newest first."""
+    """Reviews whose Status is ticked in the sheet, most experienced first, then newest."""
     return await reviews.public_reviews(db)
 
 

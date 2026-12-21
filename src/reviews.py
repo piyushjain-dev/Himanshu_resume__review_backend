@@ -3,21 +3,30 @@
 Each review is a row in the sheet's "reviews" tab. The Status column is not on the form: it is a checkbox in
 the sheet, ticked (shown) for new reviews. Untick it to hide a review from the page.
 
-The reviewer's LinkedIn profile photo is looked up after the review is saved. This is best effort: LinkedIn
-often refuses requests from servers, and then the card shows their initials. A photo link can also be pasted
-into the Photo column of the sheet by hand.
+After a review is saved, the reviewer's LinkedIn photo, role and experience are looked up once through Bright
+Data (see linkedin_data.py); the photo is kept on this server because LinkedIn's photo links expire. Reviews
+that were never looked up (older ones, or ones saved while Bright Data was off) are filled in by a background job.
+The "Fetched" column records the lookup, so nobody is paid for twice. Without Bright Data, a direct (usually
+refused) LinkedIn request is tried instead. Photo, Role and Experience can always be filled or corrected by hand
+in the sheet (Experience like "3+ years", "Student" or "Fresher"); a lookup never overwrites them. Cards are
+sorted by experience, most first.
 """
 
+import asyncio
 import html
 import logging
 import re
 import time
 import uuid
+from datetime import date
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 
+from . import linkedin_data
 from . import validation as v
+from .linkedin_data import BrightData
 from .security import HttpError, ValidationFailed
 from .sheets import SheetsClient, SheetsError, sheet_time
 
@@ -74,6 +83,9 @@ async def submit_review(
         "Status": NEW_REVIEW_STATUS,
         "ID": review_id,
         "Photo": "",
+        "Role": "",
+        "Experience": "",
+        "Fetched": "",
     }
     try:
         await db.append(TAB, row)
@@ -90,33 +102,122 @@ _BROWSER_UA = (
 )
 
 
-async def linkedin_photo(profile_url: str, transport: httpx.AsyncBaseTransport | None = None) -> str:
-    """The profile photo shown on a public LinkedIn profile, or "" if LinkedIn doesn't share one with us."""
+def _meta(page: str, prop: str) -> str:
+    found = re.search(rf'property="{prop}"\s+content="([^"]*)"', page)
+    return html.unescape(found.group(1)).strip() if found else ""
+
+
+def headline_role(og_title: str) -> str:
+    """The role in a public profile's title, "Name - Role - Company | LinkedIn" -> "Role"."""
+    parts = [p.strip() for p in re.sub(r"\s*\|\s*LinkedIn\s*$", "", og_title).split(" - ")]
+    return parts[1][:80] if len(parts) > 1 and parts[1] else ""
+
+
+async def linkedin_profile(profile_url: str, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
+    """The photo and role shown on a public LinkedIn profile; empty values when LinkedIn doesn't share them."""
     try:
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, transport=transport,
                                      headers={"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en"}) as http:
             resp = await http.get(profile_url)
     except httpx.HTTPError:
-        return ""
+        return {"photo": "", "role": ""}
     if resp.status_code != 200:
+        return {"photo": "", "role": ""}
+    url = _meta(resp.text, "og:image")
+    return {
+        "photo": url if LINKEDIN_PHOTO.match(url) else "",  # LinkedIn's grey placeholder lives elsewhere: skip it
+        "role": headline_role(_meta(resp.text, "og:title")),
+    }
+
+
+PHOTO_ROUTE = "/api/reviews/photos/"
+PHOTO_NAME = re.compile(r"^[0-9a-f-]{36}\.(jpg|png|webp)$")
+FIELDS = ("Photo", "Role", "Experience")
+
+
+def _photo_lost(photo: str, photo_dir: Path) -> bool:
+    """A photo this server saved but no longer has (e.g. the lookup ran on another machine)."""
+    return photo.startswith(PHOTO_ROUTE) and not (photo_dir / photo[len(PHOTO_ROUTE):]).is_file()
+
+
+async def _save_photo(bd: BrightData, url: str, review_id: str, photo_dir: Path) -> str:
+    got = await bd.photo(url)
+    if not got or not re.fullmatch(r"[0-9a-f-]{36}", review_id):
         return ""
-    found = re.search(r'property="og:image"\s+content="([^"]+)"', resp.text)
-    url = html.unescape(found.group(1)) if found else ""
-    return url if LINKEDIN_PHOTO.match(url) else ""  # LinkedIn's grey placeholder lives elsewhere: skip it
+    data, ext = got
+    photo_dir.mkdir(parents=True, exist_ok=True)
+    (photo_dir / f"{review_id}.{ext}").write_bytes(data)
+    return f"{PHOTO_ROUTE}{review_id}.{ext}"
 
 
-async def add_photo(db: SheetsClient, row: dict) -> None:
-    """After the review is saved: look up the LinkedIn photo and write it into the same row."""
-    photo = await linkedin_photo(row["LinkedIn"])
-    if not photo:
-        log.info("No LinkedIn photo for review %s", row["ID"])
+async def look_up(db: SheetsClient, bd: BrightData, review_id: str, linkedin: str, photo_dir: Path) -> None:
+    """Fill in one review's photo, role and experience from LinkedIn (only the empty ones), and mark it fetched."""
+    record = await bd.profile(linkedin)
+    found = {"Photo": "", "Role": "", "Experience": ""}
+    if record:
+        found["Role"] = linkedin_data.role(record)
+        found["Experience"] = linkedin_data.experience(record)
+        if linkedin_data.photo_url(record):
+            found["Photo"] = await _save_photo(bd, linkedin_data.photo_url(record), review_id, photo_dir)
+    try:
+        rows = await db.read(TAB)  # read again just before writing, so edits made meanwhile are kept
+        row = next((r for r in rows if r.get("ID") == review_id), None)
+        if row is None:
+            return
+        if _photo_lost((row.get("Photo") or "").strip(), photo_dir):
+            row["Photo"] = ""
+        for key in FIELDS:
+            if not (row.get(key) or "").strip() and found[key]:
+                row[key] = found[key]
+        row["Fetched"] = f"{date.today():%d %b %Y}" + ("" if record else " (no data)")
+        await db.append(TAB, row, unique="ID")
+    except SheetsError:
+        log.exception("Saving the LinkedIn data for review %s failed", review_id)
+        return
+    feed.clear()
+
+
+async def add_linkedin_data(db: SheetsClient, row: dict, bd: BrightData | None, photo_dir: Path) -> None:
+    """After a review is saved. Without Bright Data, a direct LinkedIn request (usually refused) is tried."""
+    if bd:
+        await look_up(db, bd, row["ID"], row["LinkedIn"], photo_dir)
+        return
+    found = await linkedin_profile(row["LinkedIn"])
+    if not found["photo"] and not found["role"]:
+        log.info("No LinkedIn photo or role for review %s", row["ID"])
         return
     try:
-        await db.append(TAB, {**row, "Photo": photo}, unique="ID")
+        await db.append(TAB, {**row, "Photo": found["photo"], "Role": found["role"]}, unique="ID")
     except SheetsError:
         log.exception("Saving the LinkedIn photo for review %s failed", row["ID"])
         return
     feed.clear()
+
+
+async def look_up_missing(db: SheetsClient, bd: BrightData, photo_dir: Path, limit: int = 20) -> int:
+    """Look up reviews that never were (shown ones only). Returns how many were looked up."""
+    try:
+        rows = await db.read(TAB)
+    except SheetsError:
+        log.exception("Reading the reviews sheet for LinkedIn lookups failed")
+        return 0
+    todo = [r for r in rows if is_shown(r.get("Status")) and (r.get("LinkedIn") or "").startswith("https://")
+            and r.get("ID") and (not (r.get("Fetched") or "").strip() or _photo_lost((r.get("Photo") or "").strip(), photo_dir))
+            ][:limit]
+    for r in todo:
+        await look_up(db, bd, r["ID"], r["LinkedIn"].strip(), photo_dir)
+    return len(todo)
+
+
+async def look_up_forever(db: SheetsClient, bd: BrightData, photo_dir: Path, seconds: int) -> None:
+    while True:
+        try:
+            done = await look_up_missing(db, bd, photo_dir)
+            if done:
+                log.info("Looked up LinkedIn data for %s review(s)", done)
+        except Exception:  # keep the loop alive
+            log.exception("LinkedIn lookup run failed")
+        await asyncio.sleep(seconds)
 
 
 def _public(row: dict[str, str]) -> dict | None:
@@ -133,20 +234,48 @@ def _public(row: dict[str, str]) -> dict | None:
         return None
     linkedin = (row.get("LinkedIn") or "").strip()
     photo = (row.get("Photo") or "").strip()
+    if photo.startswith(PHOTO_ROUTE) and not PHOTO_NAME.match(photo[len(PHOTO_ROUTE):]):
+        photo = ""
+    role = " ".join((row.get("Role") or "").split())[:80]
+    experience = " ".join((row.get("Experience") or "").split())[:30]
     return {
         "id": row.get("ID") or "",
         "name": name,
         "rating": stars,
         "linkedin": linkedin if linkedin.startswith("https://") else None,
         "feedback": text,
-        "date": (row.get("Submitted at") or "").split(",")[0].strip(),
-        # Filled in by the LinkedIn lookup, or pasted into the sheet by hand (any https image link).
-        "photo": photo if photo.startswith("https://") and len(photo) < 2000 else None,
+        "date": nice_date(row.get("Submitted at")),
+        # A photo kept on this server (from the LinkedIn lookup), or any https image link pasted into the sheet.
+        "photo": photo if (photo.startswith("https://") or photo.startswith(PHOTO_ROUTE)) and len(photo) < 2000 else None,
+        "role": role or None,
+        "experience": experience or None,
     }
 
 
+def nice_date(text: str | None) -> str:
+    """"18 Dec 2026, 1:43 AM" or a date typed in the sheet as "12/17/2026" -> "18 Dec 2026" / "17 Dec 2026"."""
+    text = (text or "").split(",")[0].strip()
+    found = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
+    if found:
+        try:
+            return f"{date(int(found.group(3)), int(found.group(1)), int(found.group(2))):%d %b %Y}".lstrip("0")
+        except ValueError:
+            return text
+    return text
+
+
+def experience_years(text: str | None) -> float:
+    """For sorting: "10+ years" -> 10, "Fresher" -> 0.5, "Student" (or other words) -> 0, nothing -> -1 (last)."""
+    found = re.search(r"\d+(?:\.\d+)?", text or "")
+    if found:
+        return float(found.group())
+    if "fresher" in (text or "").lower():
+        return 0.5
+    return 0.0 if text else -1.0
+
+
 class ReviewFeed:
-    """The shown reviews, newest first, read from the sheet at most once a minute."""
+    """The shown reviews, most experienced first (then newest), read from the sheet at most once a minute."""
 
     def __init__(self) -> None:
         self._data: list[dict] | None = None
@@ -167,6 +296,7 @@ class ReviewFeed:
             log.exception("Reading the reviews sheet failed")
             return self._data or []  # keep showing what we had
         items = [r for r in (_public(row) for row in reversed(rows)) if r]
+        items.sort(key=lambda r: -experience_years(r["experience"]))  # most experience first; newest first within
         if version == self._version:  # nothing was saved while we were reading
             self._data, self._at = items, time.monotonic()
         return items

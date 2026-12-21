@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     # How often (seconds) the meetings tab is checked against Calendly for cancellations and reschedules. 0 = off.
     meeting_sync_seconds: int = 60
 
+    # Bright Data's LinkedIn People Profiles dataset: photo, role and experience for review cards. Empty = off.
+    brightdata_api_key: str = ""
+    brightdata_dataset_id: str = "gd_l1viktl72bvl7bjuj0"
+    # Seconds between checks for reviews whose LinkedIn data hasn't been looked up yet. 0 = only new reviews.
+    review_lookup_seconds: int = 600
+    # Where the reviewers' LinkedIn photos are kept (LinkedIn's own photo links expire).
+    review_photo_dir: str = str(BACKEND_DIR / "data" / "review-photos")
+
     whatsapp_community_url: str = ""
     instagram_url: str = ""
 
