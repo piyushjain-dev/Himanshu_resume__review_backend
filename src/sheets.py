@@ -73,6 +73,13 @@ class SheetsClient:
         rows = data.get("rows") or []
         return [dict(zip(headers, (str(c) for c in r))) for r in rows if isinstance(r, list)]
 
+    async def mark(self, tab: str, match: str, value: str, cells: dict[str, Any]) -> None:
+        """Fill some cells of the row whose `match` column holds `value` (other cells are kept)."""
+        await self._call({
+            "secret": self.secret, "action": "mark", "tab": tab, "match": match, "value": value,
+            "set": {k: cell(v) for k, v in cells.items()},
+        })
+
     async def _call(self, body: dict[str, Any]) -> dict[str, Any]:
         try:
             resp = await self._http.post(self.url, json=body)

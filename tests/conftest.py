@@ -65,6 +65,15 @@ class FakeSheets:
         return {"ok": True}
 
 
+    async def mark(self, tab, match, value, cells):
+        if self.fail:
+            raise SheetsError("boom")
+        for row in self.tabs[tab]:
+            if str(row.get(match, "")) == value:
+                row.update(cells)
+                return
+        raise SheetsError("row not found")
+
     async def read(self, tab):
         if self.fail:
             raise SheetsError("boom")

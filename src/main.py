@@ -16,10 +16,12 @@ from .booking import SlotService
 from .calendly import CalendlyClient
 from . import reviews
 from .linkedin_data import BrightData
+from .meeting_messages import MeetingMessenger
 from .meeting_sync import MeetingSync
 from .routes import router
 from .security import HttpError, SecurityMiddleware
 from .sheets import SheetsClient
+from .whatsapp import WhatsAppClient
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # don't log every outbound request
@@ -44,7 +46,18 @@ async def lifespan(app: FastAPI):
         if settings.review_lookup_seconds > 0:
             lookup_task = asyncio.create_task(reviews.look_up_forever(
                 app.state.sheets, app.state.brightdata, Path(settings.review_photo_dir), settings.review_lookup_seconds))
+    wa_task = None
+    if settings.whatsapp_gateway_url and not getattr(app.state, "messenger", None):
+        app.state.whatsapp = WhatsAppClient(
+            settings.whatsapp_gateway_url, settings.whatsapp_gateway_auth, settings.whatsapp_device_id)
+        app.state.messenger = MeetingMessenger(app.state.sheets, app.state.whatsapp, settings.whatsapp_reminder_minutes)
+        if settings.whatsapp_check_seconds > 0:
+            wa_task = asyncio.create_task(app.state.messenger.run_forever(settings.whatsapp_check_seconds))
     yield
+    if wa_task:
+        wa_task.cancel()
+    if getattr(app.state, "whatsapp", None):
+        await app.state.whatsapp.aclose()
     if sync_task:
         sync_task.cancel()
     if lookup_task:

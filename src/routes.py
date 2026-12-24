@@ -5,10 +5,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+import hmac
+from html import escape
+
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from . import booking, reviews, submissions, validation
+from .meeting_messages import EVENT_ID
 from .config import CANDIDATE_ROLES, EXPERIENCE_OPTIONS, JOB_SEARCH_CHALLENGES, REVIEWER_AREAS, Settings, get_settings
 from .security import HttpError, ValidationFailed, client_ip, limiter, submission_rate_limit
 from .sheets import SheetsClient
@@ -25,6 +29,34 @@ def get_slot_service(request: Request) -> booking.SlotService:
     if service is None:
         raise HttpError(503, "Booking is not available right now.")
     return service
+
+
+def _page(title: str, detail: str, status: int = 200) -> HTMLResponse:
+    """A small page for whoever clicked a dashboard link."""
+    return HTMLResponse(
+        "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{escape(title)}</title><body style='font-family:system-ui,sans-serif;max-width:480px;margin:15vh auto;"
+        f"padding:0 20px;text-align:center'><h1 style='font-size:26px'>{escape(title)}</h1>"
+        f"<p style='font-size:17px;line-height:1.5;color:#444'>{escape(detail)}</p>"
+        "<p style='color:#888'>You can close this tab.</p></body>",
+        status_code=status,
+    )
+
+
+@router.get("/whatsapp/followup", include_in_schema=False)
+async def whatsapp_followup(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
+                            settings: Settings = Depends(get_settings)) -> HTMLResponse:
+    """The "Send" link on the sheet dashboard: thank the person on WhatsApp and take the meeting off the dashboard."""
+    messenger = getattr(request.app.state, "messenger", None)
+    key = settings.whatsapp_followup_key
+    if not key or not hmac.compare_digest(k.encode(), key.encode()):
+        return _page("Link not valid", "This link isn't valid. Use the Send link on the sheet dashboard.", 403)
+    if messenger is None:
+        return _page("WhatsApp is off", "WhatsApp messages aren't set up on the server.", 503)
+    if not EVENT_ID.fullmatch(f"/events/{m}/"):
+        return _page("Link not valid", "This link doesn't point to a meeting.", 400)
+    result = await messenger.send_followup(m)
+    return _page(result.title, result.detail, 200 if result.ok else 503)
 
 
 @router.get("/health")

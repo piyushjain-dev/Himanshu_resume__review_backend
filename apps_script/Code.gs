@@ -6,7 +6,8 @@
  * The backend POSTs JSON, either
  *   { secret, action: 'upload', file: { name, mime, data(base64) } }  -> saves the resume in the Drive folder, returns its link
  *   { secret, tab, headers[], values[], unique?, file? }              -> adds (or updates) a row; file optional
- *   { secret, action: 'list', tab }                                   -> all rows of a public tab (only 'reviews')
+ *   { secret, action: 'list', tab }                                   -> all rows of a tab (READABLE_TABS)
+ *   { secret, action: 'mark', tab, match, value, set: {header: v} }   -> fills cells of the row whose `match` column holds `value`
  * Each tab (candidates / reviewers / meetings / reviews) and its header row are created on first use.
  * In the reviews tab the Status column is a checkbox: untick it to hide that review from the website.
  */
@@ -14,7 +15,9 @@
 const SECRET = 'CHANGE_ME';  // same long random value as SHEETS_WEBHOOK_SECRET in the backend .env
 const FOLDER_ID = '1P10L1wjF6aiEhwLC4LAqjLj3LeZrnbdu';  // Drive folder for resumes (PDF / DOCX)
 const TABS = ['candidates', 'reviewers', 'meetings', 'reviews'];
-const READABLE_TABS = ['reviews'];  // the only tab the website may read back (it is shown publicly)
+// Tabs the backend may read back. Only 'reviews' is ever shown on the website; the others are read for the
+// WhatsApp meeting reminders (the phone number of whoever booked).
+const READABLE_TABS = ['reviews', 'meetings', 'candidates', 'reviewers'];
 
 function doPost(e) {
   let body;
@@ -43,6 +46,7 @@ function doPost(e) {
     return reply({ ok: true, headers: values[0], rows: values.slice(1) });
   }
   if (TABS.indexOf(body.tab) < 0) return reply({ ok: false, error: 'unknown tab' });
+  if (body.action === 'mark') return reply(mark(body));
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -67,6 +71,37 @@ function doPost(e) {
     return reply({ ok: true, resume_url: resumeUrl });
   } catch (err) {
     return reply({ ok: false, error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Fills a few cells of one row (found by the value in its `match` column), adding a header for a column the tab
+ * doesn't have yet. Other cells are left as they are, so the backend can note "WhatsApp reminder sent" on a meeting.
+ */
+function mark(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(body.tab);
+    if (!sheet || sheet.getLastRow() < 2) return { ok: false, error: 'no rows' };
+    const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+    const col = headers.indexOf(body.match);
+    if (col < 0 || !body.value) return { ok: false, error: 'unknown match column' };
+    const found = sheet.getRange(2, col + 1, sheet.getLastRow() - 1, 1)
+      .createTextFinder(String(body.value)).matchEntireCell(true).findNext();
+    if (!found) return { ok: false, error: 'row not found' };
+    Object.keys(body.set || {}).forEach(function (h) {
+      let c = headers.indexOf(h);
+      if (c < 0) {
+        headers.push(h);
+        c = headers.length - 1;
+        sheet.getRange(1, c + 1).setValue(h).setFontWeight('bold');
+      }
+      sheet.getRange(found.getRow(), c + 1).setValue(String(body.set[h]));
+    });
+    return { ok: true };
   } finally {
     lock.releaseLock();
   }

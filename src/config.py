@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     review_photo_dir: str = str(BACKEND_DIR / "data" / "review-photos")
 
     whatsapp_community_url: str = ""
+
+    # WhatsApp meeting messages, sent from our own number through the GOWA gateway on this machine (whatsapp.py).
+    # Empty URL = off. The follow-up key goes in the dashboard's "Send" links, so only they can trigger a message.
+    whatsapp_gateway_url: str = ""
+    whatsapp_gateway_auth: str = ""  # "user:password" of the gateway's basic auth
+    whatsapp_device_id: str = ""
+    whatsapp_followup_key: str = ""
+    whatsapp_reminder_minutes: int = 30
+    whatsapp_check_seconds: int = 60
     instagram_url: str = ""
 
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
