@@ -31,7 +31,7 @@ EVENT_ID = re.compile(r"/events/([A-Za-z0-9-]{8,64})/")
 
 REMINDER = """Hi {name} 👋
 
-Your *FREE 1:1 call* with *Career Growth Community* starts in *30 minutes* ({time}).
+Your *FREE 1:1 call* with *Career Growth Community* starts at *{time}* today.
 
 🔗 Join here: {link}
 

@@ -72,7 +72,7 @@ def test_reminder_sent_once_in_window(db, wa, messenger):
     assert run(messenger.send_reminders(NOW)) == 1
     phone, text = wa.sent[0]
     assert phone == "919876543210"
-    assert text.startswith("Hi Aditya 👋") and "starts in *30 minutes* (8:20 PM)" in text
+    assert text.startswith("Hi Aditya 👋") and "starts at *8:20 PM* today." in text
     assert "https://calendly.com/events/ev-11111111/google_meet" in text
     assert db.tabs["meetings"][0][REMINDER_COL].startswith("Sent ")
     assert run(messenger.send_reminders(NOW + timedelta(minutes=1))) == 0  # never twice
