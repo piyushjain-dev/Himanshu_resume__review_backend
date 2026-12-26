@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 REMINDER_COL = "WhatsApp reminder"
 FOLLOWUP_COL = "WhatsApp follow-up"
-NOSHOW_COL = "No-show"  # Himanshu marked that the person never joined: off the dashboard and the pending-reviews list
+NOSHOW_COL = "Didn't join"  # Himanshu marked that the person never joined: off the dashboard and the pending-reviews list
 KEY_COL = "Calendly invitee"
 DAILY_LIMIT = 60  # never send more than this many automatic reminders in a day
 EVENT_ID = re.compile(r"/events/([A-Za-z0-9-]{8,64})/")
@@ -183,19 +183,19 @@ class MeetingMessenger:
         return m if m and m.get(KEY_COL) else None
 
     async def mark_no_show(self, event_id: str) -> FollowUpResult:
-        """Himanshu clicked "No-show": the person never joined, so no thank-you and no review is chased."""
+        """Himanshu clicked "Didn't join": the person never joined, so no thank-you and no review is chased."""
         m = self._meeting(await self.db.read("meetings"), event_id)
         if m is None:
             return FollowUpResult(False, "Meeting not found", "This meeting isn't in the sheet any more.")
         who = m.get("Name") or "This person"
         if (m.get(NOSHOW_COL) or "").strip():
-            return FollowUpResult(True, "Already marked", f"{who} is already marked as a no-show.")
+            return FollowUpResult(True, "Already marked", f"{who} is already marked as didn't join.")
         try:
             await self.db.mark("meetings", KEY_COL, m[KEY_COL], {NOSHOW_COL: "Yes, " + sheet_time()})
         except SheetsError:
-            log.exception("Could not mark meeting %s as a no-show", m[KEY_COL][-12:])
+            log.exception("Could not mark meeting %s as didn't join", m[KEY_COL][-12:])
             return FollowUpResult(False, "Not saved", "The sheet couldn't be updated. Try the link again in a minute.")
-        return FollowUpResult(True, "Marked as no-show", f"{who} is off the dashboard and won't show on Pending reviews. "
+        return FollowUpResult(True, "Marked: didn't join", f"{who} is off the dashboard and won't show on Pending reviews. "
                                                        "No message was sent.")
 
     async def send_followup(self, event_id: str) -> FollowUpResult:

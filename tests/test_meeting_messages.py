@@ -128,7 +128,7 @@ def test_no_show_link_marks_the_meeting_and_sends_nothing(client, db, monkeypatc
     assert client.get("/api/whatsapp/noshow?m=ev-22222222&k=wrong").status_code == 403
     assert client.get("/api/whatsapp/noshow?m=../x&k=k-123").status_code == 400
     r = client.get("/api/whatsapp/noshow?m=ev-22222222&k=k-123")
-    assert r.status_code == 200 and "Marked as no-show" in r.text
+    assert r.status_code == 200 and "Marked: didn&#x27;t join" in r.text or "Marked: didn't join" in r.text
     assert db.tabs["meetings"][0][NOSHOW_COL].startswith("Yes, ") and wa.sent == []
     assert "Already marked" in client.get("/api/whatsapp/noshow?m=ev-22222222&k=k-123").text
     assert "not found" in client.get("/api/whatsapp/noshow?m=ev-99999999&k=k-123").text

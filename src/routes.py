@@ -62,11 +62,11 @@ async def whatsapp_followup(request: Request, m: str = Query("", max_length=64),
 @router.get("/whatsapp/noshow", include_in_schema=False)
 async def whatsapp_no_show(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
                            settings: Settings = Depends(get_settings)) -> HTMLResponse:
-    """The "No-show" link on the sheet dashboard: the person never joined. Same key as the Send link."""
+    """The "Didn't join" link on the sheet dashboard: the person never joined. Same key as the Send link."""
     messenger = getattr(request.app.state, "messenger", None)
     key = settings.whatsapp_followup_key
     if not key or not hmac.compare_digest(k.encode(), key.encode()):
-        return _page("Link not valid", "This link isn't valid. Use the No-show link on the sheet dashboard.", 403)
+        return _page("Link not valid", "This link isn't valid. Use the Didn't join link on the sheet dashboard.", 403)
     if messenger is None:
         return _page("Not set up", "Meeting links aren't set up on the server.", 503)
     if not EVENT_ID.fullmatch(f"/events/{m}/"):
