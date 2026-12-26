@@ -43,6 +43,9 @@ FEEDBACK_MAX = 1000
 ROLE_MAX = 60
 # New reviews show on the page straight away; untick Status in the sheet to hide one.
 NEW_REVIEW_STATUS = "TRUE"
+# The meeting a review came from: the Calendly event ID that the WhatsApp follow-up puts in the feedback link
+# (?m=...). It lets the "Pending reviews" tab match a review to its meeting without relying on names.
+MEETING_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 CACHE_SECONDS = 60
 SHOWN = {"true", "yes", "y", "1", "✓", "✔", "✅", "show", "shown", "approved"}
 
@@ -67,6 +70,7 @@ async def submit_review(
     linkedin_url: str | None,
     feedback: str | None,
     role: str | None = None,
+    meeting: str | None = None,
 ) -> tuple[str, dict]:
     """Validate and save a review. Returns its ID and the saved row (the photo is added to it later)."""
     errors: dict[str, str] = {}
@@ -99,6 +103,7 @@ async def submit_review(
         "Experience": "",
         "Fetched": "",
         "Rank": "",
+        "Meeting": meeting if meeting and MEETING_ID.fullmatch(meeting) else "",  # a bad value is dropped, not refused
     }
     try:
         await db.append(TAB, row)

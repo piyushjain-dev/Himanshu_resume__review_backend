@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from src.meeting_messages import FOLLOWUP_COL, REMINDER_COL, MeetingMessenger, meeting_time, phone_for, whatsapp_number
+from src.meeting_messages import FOLLOWUP_COL, NOSHOW_COL, REMINDER_COL, MeetingMessenger, meeting_time, phone_for, whatsapp_number
 from src.sheets import SHEET_TZ
 from src.whatsapp import NotOnWhatsApp, WhatsAppError
 
@@ -110,10 +110,28 @@ def test_followup_link(client, db, monkeypatch):
     r = client.get("/api/whatsapp/followup?m=ev-11111111&k=k-123")
     assert r.status_code == 200 and "Message sent" in r.text
     assert wa.sent[0][0] == "919876543210" and "review" in wa.sent[0][1]
+    assert "https://community.autoplaced.ai/reviews/share?m=ev-11111111\n" in wa.sent[0][1]  # tags the review
     assert db.tabs["meetings"][0][FOLLOWUP_COL].startswith("Sent ")
     r = client.get("/api/whatsapp/followup?m=ev-11111111&k=k-123")
     assert "Already sent" in r.text and len(wa.sent) == 1
     assert "not found" in client.get("/api/whatsapp/followup?m=ev-99999999&k=k-123").text
+
+
+def test_no_show_link_marks_the_meeting_and_sends_nothing(client, db, monkeypatch):
+    from src.config import get_settings
+
+    wa = FakeWhatsApp()
+    client.app.state.messenger = MeetingMessenger(db, wa, 30, send_gap=(0, 0))
+    monkeypatch.setattr(get_settings(), "whatsapp_followup_key", "k-123")
+    db.tabs["meetings"] = [meeting(event="ev-22222222", at=NOW - timedelta(hours=1))]
+
+    assert client.get("/api/whatsapp/noshow?m=ev-22222222&k=wrong").status_code == 403
+    assert client.get("/api/whatsapp/noshow?m=../x&k=k-123").status_code == 400
+    r = client.get("/api/whatsapp/noshow?m=ev-22222222&k=k-123")
+    assert r.status_code == 200 and "Marked as no-show" in r.text
+    assert db.tabs["meetings"][0][NOSHOW_COL].startswith("Yes, ") and wa.sent == []
+    assert "Already marked" in client.get("/api/whatsapp/noshow?m=ev-22222222&k=k-123").text
+    assert "not found" in client.get("/api/whatsapp/noshow?m=ev-99999999&k=k-123").text
 
 
 def test_followup_not_on_whatsapp_marks_done(db, wa, messenger):

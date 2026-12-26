@@ -20,7 +20,8 @@ def test_review_is_saved_with_a_ticked_status(client, db):
     assert r.status_code == 201, r.text
     [row] = db.tabs["reviews"]
     assert list(row) == ["Submitted at", "Full name", "Rating", "LinkedIn", "Feedback", "Status", "ID", "Photo", "Role",
-                         "Experience", "Fetched", "Rank"]  # new columns only at the end, so the existing columns never move
+                         "Experience", "Fetched", "Rank", "Meeting"]  # new columns only at the end: existing ones never move
+    assert row["Meeting"] == ""
     assert row["Full name"] == "Asha Rao" and row["Rating"] == 5
     assert row["LinkedIn"] == "https://linkedin.com/in/asharao"
     assert row["Status"] == "TRUE" and row["ID"] == r.json()["review_id"]
@@ -266,3 +267,9 @@ def test_ranked_reviews_come_first_then_newest(client, db):
                           row("Junk rank", "abc"), row("Zero", "0"), row("Newest")]
     names = [r["name"] for r in client.get("/api/reviews").json()["reviews"]]
     assert names == ["PinnedFirst", "PinnedSecond", "Newest", "Zero", "Junk rank", "Middle", "Oldest"]
+
+
+def test_review_keeps_the_meeting_from_the_follow_up_link(client, db):
+    assert client.post("/api/reviews", data={**REVIEW, "meeting": "81e31c6e-d9bb-495b-a38a-33f819dadd41"}).status_code == 201
+    assert client.post("/api/reviews", data={**REVIEW, "meeting": "=IMPORTXML(1)"}).status_code == 201  # dropped
+    assert [r["Meeting"] for r in db.tabs["reviews"]] == ["81e31c6e-d9bb-495b-a38a-33f819dadd41", ""]

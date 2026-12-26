@@ -59,6 +59,22 @@ async def whatsapp_followup(request: Request, m: str = Query("", max_length=64),
     return _page(result.title, result.detail, 200 if result.ok else 503)
 
 
+@router.get("/whatsapp/noshow", include_in_schema=False)
+async def whatsapp_no_show(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
+                           settings: Settings = Depends(get_settings)) -> HTMLResponse:
+    """The "No-show" link on the sheet dashboard: the person never joined. Same key as the Send link."""
+    messenger = getattr(request.app.state, "messenger", None)
+    key = settings.whatsapp_followup_key
+    if not key or not hmac.compare_digest(k.encode(), key.encode()):
+        return _page("Link not valid", "This link isn't valid. Use the No-show link on the sheet dashboard.", 403)
+    if messenger is None:
+        return _page("Not set up", "Meeting links aren't set up on the server.", 503)
+    if not EVENT_ID.fullmatch(f"/events/{m}/"):
+        return _page("Link not valid", "This link doesn't point to a meeting.", 400)
+    result = await messenger.mark_no_show(m)
+    return _page(result.title, result.detail, 200 if result.ok else 503)
+
+
 @router.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
@@ -147,6 +163,7 @@ async def create_review(
     linkedin_url: str = Form(""),
     feedback: str = Form(""),
     role: str = Form(""),
+    meeting: str = Form(""),
     website: str = Form(""),  # honeypot
     db: SheetsClient = Depends(get_sheets),
     settings: Settings = Depends(get_settings),
@@ -154,7 +171,7 @@ async def create_review(
     """The "Share your feedback" form. Saved to the sheet's reviews tab; the LinkedIn photo is added afterwards."""
     submissions.reject_spam(website)
     review_id, row = await reviews.submit_review(
-        db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback, role=role)
+        db, full_name=full_name, rating=rating, linkedin_url=linkedin_url, feedback=feedback, role=role, meeting=meeting)
     background.add_task(reviews.add_linkedin_data, db, row, getattr(request.app.state, "brightdata", None),
                         Path(settings.review_photo_dir))
     return {"review_id": review_id}

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 
 REMINDER_COL = "WhatsApp reminder"
 FOLLOWUP_COL = "WhatsApp follow-up"
+NOSHOW_COL = "No-show"  # Himanshu marked that the person never joined: off the dashboard and the pending-reviews list
 KEY_COL = "Calendly invitee"
 DAILY_LIMIT = 60  # never send more than this many automatic reminders in a day
 EVENT_ID = re.compile(r"/events/([A-Za-z0-9-]{8,64})/")
@@ -44,7 +45,7 @@ FOLLOWUP = """Hi {name} 🙏
 Thank you for joining your *FREE 1:1 call* with *Career Growth Community* today! We hope it gave you some clarity and next steps.
 
 ⭐ *Could you share a quick review?* It takes 1 minute and helps others find us:
-https://community.autoplaced.ai/reviews/share
+{review_link}
 
 🤝 Know someone who's job hunting? Share this with them, they can get a *FREE Resume Review* too:
 https://community.autoplaced.ai/
@@ -57,6 +58,14 @@ All the best for your job search! 🚀"""
 
 def _first_name(name: str) -> str:
     return (name or "").strip().split(" ")[0].strip().title() if (name or "").strip() else ""
+
+
+REVIEW_PAGE = "https://community.autoplaced.ai/reviews/share"
+
+
+def review_link(event_id: str) -> str:
+    """The feedback form, tagged with the meeting so the sheet knows whose review it is (see reviews.MEETING_ID)."""
+    return f"{REVIEW_PAGE}?m={event_id}"
 
 
 def _fill(template: str, name: str, **kw: str) -> str:
@@ -167,12 +176,33 @@ class MeetingMessenger:
             await self._note(key, REMINDER_COL, "Sent " + sheet_time())
         return sent
 
+    @staticmethod
+    def _meeting(meetings: list[dict], event_id: str) -> dict | None:
+        m = next((r for r in meetings if f"/events/{event_id}/" in (r.get("Meet link") or "")
+                  and (r.get("Status") or "").strip().lower() != "rescheduled"), None)
+        return m if m and m.get(KEY_COL) else None
+
+    async def mark_no_show(self, event_id: str) -> FollowUpResult:
+        """Himanshu clicked "No-show": the person never joined, so no thank-you and no review is chased."""
+        m = self._meeting(await self.db.read("meetings"), event_id)
+        if m is None:
+            return FollowUpResult(False, "Meeting not found", "This meeting isn't in the sheet any more.")
+        who = m.get("Name") or "This person"
+        if (m.get(NOSHOW_COL) or "").strip():
+            return FollowUpResult(True, "Already marked", f"{who} is already marked as a no-show.")
+        try:
+            await self.db.mark("meetings", KEY_COL, m[KEY_COL], {NOSHOW_COL: "Yes, " + sheet_time()})
+        except SheetsError:
+            log.exception("Could not mark meeting %s as a no-show", m[KEY_COL][-12:])
+            return FollowUpResult(False, "Not saved", "The sheet couldn't be updated. Try the link again in a minute.")
+        return FollowUpResult(True, "Marked as no-show", f"{who} is off the dashboard and won't show on Pending reviews. "
+                                                       "No message was sent.")
+
     async def send_followup(self, event_id: str) -> FollowUpResult:
         """Himanshu clicked "Send" for this meeting: send the thank-you and mark the meeting done."""
         meetings, candidates, reviewers = await self._forms()
-        m = next((r for r in meetings if f"/events/{event_id}/" in (r.get("Meet link") or "")
-                  and (r.get("Status") or "").strip().lower() != "rescheduled"), None)
-        if m is None or not m.get(KEY_COL):
+        m = self._meeting(meetings, event_id)
+        if m is None:
             return FollowUpResult(False, "Meeting not found", "This meeting isn't in the sheet any more.")
         who = m.get("Name") or "them"
         if (m.get(FOLLOWUP_COL) or "").strip().lower().startswith("sent"):
@@ -183,7 +213,7 @@ class MeetingMessenger:
             return FollowUpResult(True, "Marked done", f"No WhatsApp number for {who}, so no message was sent. "
                                                        "The meeting is off the dashboard.")
         try:
-            await self.wa.send_text(phone, _fill(FOLLOWUP, m.get("Name", "")))
+            await self.wa.send_text(phone, _fill(FOLLOWUP, m.get("Name", ""), review_link=review_link(event_id)))
         except NotOnWhatsApp:
             await self._note(m[KEY_COL], FOLLOWUP_COL, "Done, number not on WhatsApp")
             return FollowUpResult(True, "Marked done", f"{who}'s number isn't on WhatsApp, so no message was sent.")
