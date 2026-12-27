@@ -59,20 +59,32 @@ async def whatsapp_followup(request: Request, m: str = Query("", max_length=64),
     return _page(result.title, result.detail, 200 if result.ok else 503)
 
 
-@router.get("/whatsapp/noshow", include_in_schema=False)
-async def whatsapp_no_show(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
-                           settings: Settings = Depends(get_settings)) -> HTMLResponse:
-    """The "Didn't join" link on the sheet dashboard: the person never joined. Same key as the Send link."""
+async def _mark_link(request: Request, m: str, k: str, settings: Settings, label: str, action: str) -> HTMLResponse:
+    """A dashboard link that only marks the meeting (never sends anything). Same key as the Send link."""
     messenger = getattr(request.app.state, "messenger", None)
     key = settings.whatsapp_followup_key
     if not key or not hmac.compare_digest(k.encode(), key.encode()):
-        return _page("Link not valid", "This link isn't valid. Use the Didn't join link on the sheet dashboard.", 403)
+        return _page("Link not valid", f"This link isn't valid. Use the {label} link on the sheet dashboard.", 403)
     if messenger is None:
         return _page("Not set up", "Meeting links aren't set up on the server.", 503)
     if not EVENT_ID.fullmatch(f"/events/{m}/"):
         return _page("Link not valid", "This link doesn't point to a meeting.", 400)
-    result = await messenger.mark_no_show(m)
+    result = await getattr(messenger, action)(m)
     return _page(result.title, result.detail, 200 if result.ok else 503)
+
+
+@router.get("/whatsapp/noshow", include_in_schema=False)
+async def whatsapp_no_show(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
+                           settings: Settings = Depends(get_settings)) -> HTMLResponse:
+    """The "Didn't join" link on the sheet dashboard: the person never joined."""
+    return await _mark_link(request, m, k, settings, "Didn't join", "mark_no_show")
+
+
+@router.get("/whatsapp/done", include_in_schema=False)
+async def whatsapp_done(request: Request, m: str = Query("", max_length=64), k: str = Query("", max_length=128),
+                        settings: Settings = Depends(get_settings)) -> HTMLResponse:
+    """The "Meeting done" link on the sheet dashboard: the call happened, no thank-you goes out."""
+    return await _mark_link(request, m, k, settings, "Meeting done", "mark_done")
 
 
 @router.get("/health")

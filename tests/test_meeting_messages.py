@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from src.meeting_messages import FOLLOWUP_COL, NOSHOW_COL, REMINDER_COL, MeetingMessenger, meeting_time, phone_for, whatsapp_number
+from src.meeting_messages import FOLLOWUP_COL, DONE_COL, NOSHOW_COL, REMINDER_COL, MeetingMessenger, meeting_time, phone_for, whatsapp_number
 from src.sheets import SHEET_TZ
 from src.whatsapp import NotOnWhatsApp, WhatsAppError
 
@@ -133,6 +133,22 @@ def test_no_show_link_marks_the_meeting_and_sends_nothing(client, db, monkeypatc
     assert "Already marked" in client.get("/api/whatsapp/noshow?m=ev-22222222&k=k-123").text
     assert "not found" in client.get("/api/whatsapp/noshow?m=ev-99999999&k=k-123").text
 
+
+
+def test_meeting_done_link_marks_the_meeting_and_sends_nothing(client, db, monkeypatch):
+    from src.config import get_settings
+
+    wa = FakeWhatsApp()
+    client.app.state.messenger = MeetingMessenger(db, wa, 30, send_gap=(0, 0))
+    monkeypatch.setattr(get_settings(), "whatsapp_followup_key", "k-123")
+    db.tabs["meetings"] = [meeting(event="ev-33333333", at=NOW - timedelta(hours=1))]
+
+    assert client.get("/api/whatsapp/done?m=ev-33333333&k=wrong").status_code == 403
+    r = client.get("/api/whatsapp/done?m=ev-33333333&k=k-123")
+    assert r.status_code == 200 and "Marked: meeting done" in r.text
+    assert db.tabs["meetings"][0][DONE_COL].startswith("Yes, ") and wa.sent == []
+    assert "Already marked" in client.get("/api/whatsapp/done?m=ev-33333333&k=k-123").text
+    assert "not found" in client.get("/api/whatsapp/done?m=ev-99999999&k=k-123").text
 
 def test_followup_not_on_whatsapp_marks_done(db, wa, messenger):
     db.tabs["candidates"] = [{"Email": "aditya@example.com", "Phone": "9876543210"}]

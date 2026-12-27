@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 REMINDER_COL = "WhatsApp reminder"
 FOLLOWUP_COL = "WhatsApp follow-up"
 NOSHOW_COL = "Didn't join"  # Himanshu marked that the person never joined: off the dashboard and the pending-reviews list
+DONE_COL = "Meeting done"  # Himanshu marked the call as held without sending the thank-you (e.g. they already reviewed)
 KEY_COL = "Calendly invitee"
 DAILY_LIMIT = 60  # never send more than this many automatic reminders in a day
 EVENT_ID = re.compile(r"/events/([A-Za-z0-9-]{8,64})/")
@@ -182,21 +183,30 @@ class MeetingMessenger:
                   and (r.get("Status") or "").strip().lower() != "rescheduled"), None)
         return m if m and m.get(KEY_COL) else None
 
-    async def mark_no_show(self, event_id: str) -> FollowUpResult:
-        """Himanshu clicked "Didn't join": the person never joined, so no thank-you and no review is chased."""
+    async def _mark_only(self, event_id: str, col: str, what: str, title: str, detail: str) -> FollowUpResult:
+        """Write "Yes, <time>" in one column of the meeting's row. Never sends a message."""
         m = self._meeting(await self.db.read("meetings"), event_id)
         if m is None:
             return FollowUpResult(False, "Meeting not found", "This meeting isn't in the sheet any more.")
         who = m.get("Name") or "This person"
-        if (m.get(NOSHOW_COL) or "").strip():
-            return FollowUpResult(True, "Already marked", f"{who} is already marked as didn't join.")
+        if (m.get(col) or "").strip():
+            return FollowUpResult(True, "Already marked", f"{who} is already marked as {what}.")
         try:
-            await self.db.mark("meetings", KEY_COL, m[KEY_COL], {NOSHOW_COL: "Yes, " + sheet_time()})
+            await self.db.mark("meetings", KEY_COL, m[KEY_COL], {col: "Yes, " + sheet_time()})
         except SheetsError:
-            log.exception("Could not mark meeting %s as didn't join", m[KEY_COL][-12:])
+            log.exception("Could not mark meeting %s as %s", m[KEY_COL][-12:], what)
             return FollowUpResult(False, "Not saved", "The sheet couldn't be updated. Try the link again in a minute.")
-        return FollowUpResult(True, "Marked: didn't join", f"{who} is off the dashboard and won't show on Pending reviews. "
-                                                       "No message was sent.")
+        return FollowUpResult(True, title, f"{who} {detail} No message was sent.")
+
+    async def mark_no_show(self, event_id: str) -> FollowUpResult:
+        """Himanshu clicked "Didn't join": the person never joined, so no thank-you and no review is chased."""
+        return await self._mark_only(event_id, NOSHOW_COL, "didn't join", "Marked: didn't join",
+                                     "is off the dashboard and won't show on Pending reviews.")
+
+    async def mark_done(self, event_id: str) -> FollowUpResult:
+        """Himanshu clicked "Meeting done": the call happened, but no thank-you should go (e.g. they already reviewed)."""
+        return await self._mark_only(event_id, DONE_COL, "meeting done", "Marked: meeting done",
+                                     "is off the dashboard. The meeting counts as held.")
 
     async def send_followup(self, event_id: str) -> FollowUpResult:
         """Himanshu clicked "Send" for this meeting: send the thank-you and mark the meeting done."""
